@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 from . import builds as builds_module
-from . import generators
+from . import generators, idl
 from .fuzz import Fuzzer, Stats
 from .runner import run
 from .store import DATA, Known, Store
@@ -54,6 +54,8 @@ def main() -> int:
     red.add_argument("--lithium", default="", help="extra Lithium options, e.g. '--symbol --cut-after=;'")
     red.add_argument("finding")
     sub.add_parser("report", help="regenerate data/findings.md")
+    model = sub.add_parser("idl-model", help="write the WebIDL model of a Servo checkout to data/idl/model-<commit>.json")
+    model.add_argument("--servo", help="Servo checkout (default: the target build's)")
     sub.add_parser("selftest", help="check that each oracle is detected on every build")
 
     args = parser.parse_args()
@@ -126,6 +128,13 @@ def main() -> int:
         ]
         with open(directory / "reduce.log", "a") as log:
             return subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, cwd=builds_module.ROOT).returncode
+
+    if args.command == "idl-model":
+        model, path = idl.write_model(Path(args.servo or target.servo_dir))
+        print(path)
+        for name, count in idl.summary(model).items():
+            print(f"{name:14} {count}")
+        return 0
 
     if args.command == "report":
         print(store.write_report(Stats().data))
