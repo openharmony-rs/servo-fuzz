@@ -58,6 +58,9 @@ def main() -> int:
     model.add_argument("--servo", help="Servo checkout (default: the target build's)")
     pro = sub.add_parser("probe", help="ask builds which interfaces and [Pref] members they expose")
     pro.add_argument("--build", action="append", help="build to probe (default: the target and the reference)")
+    val = sub.add_parser("validity", help="measure the webidl generator's call validity on the target build")
+    val.add_argument("--count", type=int, default=200, help="testcases to run")
+    val.add_argument("--workers", type=int, default=8)
     sub.add_parser("selftest", help="check that each oracle is detected on every build")
 
     args = parser.parse_args()
@@ -153,6 +156,13 @@ def main() -> int:
             for kind in ("interfaces", "members"):
                 differ = sorted(k for k in ra[kind].keys() | rb[kind].keys() if ra[kind].get(k) != rb[kind].get(k))
                 print(f"{kind} that differ between {a} and {b}: {', '.join(differ) or 'none'}")
+        return 0
+
+    if args.command == "validity":
+        from . import validity
+
+        report, universe = validity.measure(target, args.count, args.timeout, args.workers)
+        print(validity.format_report(report, universe))
         return 0
 
     if args.command == "report":

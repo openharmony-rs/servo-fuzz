@@ -25,16 +25,21 @@ cp builds.example.toml builds.toml                          # then set the paths
 ```sh
 .venv/bin/python -m servo_fuzz selftest                     # each oracle detected on both builds
 .venv/bin/python -m servo_fuzz fuzz --workers 12 --duration 8h
+.venv/bin/python -m servo_fuzz fuzz --generators webidl     # only the WebIDL call generator
 .venv/bin/python -m servo_fuzz run [--log] page.html        # one run on the target build
 .venv/bin/python -m servo_fuzz triage page.html             # record and triage a testcase
 .venv/bin/python -m servo_fuzz retriage                     # all findings again, e.g. on new builds
 .venv/bin/python -m servo_fuzz reduce --build sm-asan ID   # Lithium into findings/ID/reduced.html; again with --lithium=--attrs or =--symbol
 .venv/bin/python -m servo_fuzz report                       # regenerate data/findings.md
+.venv/bin/python -m servo_fuzz idl-model                    # write the WebIDL model to data/idl/
+.venv/bin/python -m servo_fuzz probe                        # which interfaces/[Pref] members each build exposes
+.venv/bin/python -m servo_fuzz validity --count 300         # measure the webidl generator's call validity
 ```
 
 ## How it works
 
-- **Runs:** one process per testcase: `servoshell --headless --exit --hard-fail`, with a 10 s timeout. Each worker generates its own batches (Domato, Freedom, Minerva) and runs them.
+- **Runs:** one process per testcase: `servoshell --headless --exit --hard-fail`, with a 10 s timeout. Each worker generates its own batches (Domato, Freedom, Minerva, or `webidl`) and runs them.
+- **The `webidl` generator** (`webidl.py`, `idl.py`, `probe.py`) emits a Domato JS grammar from Servo's own WebIDL: for every interface the build exposes it makes typed calls, constructors, factory functions, `createElement` for elements, attribute reads and writes, statics, iterable methods and getters, with a value of the right type for each argument. `idl-model` writes the parsed model, `probe` records which interfaces and `[Pref]` members a build exposes, and `validity` measures the share of calls that are valid. A denylist (`webidl_denylist.toml`) keeps out the crash helpers and the calls that navigate away or keep the page from settling. Each testcase carries its seed, the Servo commit and the harness commit in a header comment.
 - **Classification** (`signature.py`) into these kinds: `asan`, `verifier`, `qjs-assert`, `oom`, `stack-overflow`, `unimplemented` (a SpiderMonkey function the shim lacks), `panic`, `signal`, `exit`, `timeout` or `ok`. The signature is the kind plus the top frames, or the panic's file and normalized message.
 - **ASan options:** ASan symbolizes reports with `llvm-symbolizer` from `PATH`; the harness unsets `DEBUGINFOD_URLS`, which made that take minutes per report. Fake stacks are off, because they trip stylo's stack-limit debug assertion.
 - **Findings** (`data/findings/<id>/`): one per signature, with the first testcase, up to 5 more, logs and `finding.json`.

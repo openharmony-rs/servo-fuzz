@@ -89,10 +89,12 @@ def _access(receiver: str, member: str) -> str:
 class Emitter:
     """Builds the grammar text from the model, emitting only interfaces and members the build exposes."""
 
-    def __init__(self, model: dict, exposed: dict, denylist: Denylist):
+    def __init__(self, model: dict, exposed: dict, denylist: Denylist, stats: bool = False, lines: int = 1000):
         self.model = model
         self.exposed = exposed
         self.deny = denylist
+        self.stats = stats
+        self.line_count = lines
         self.interfaces = model["interfaces"]
         self.dictionaries = model["dictionaries"]
         self.callbacks = model["callbacks"]
@@ -100,7 +102,21 @@ class Emitter:
         self.lines: list[str] = []
         self.helpers: list[str] = []
         self.extends: list[tuple[str, str]] = []
+        self.labels: set[str] = set()
         self.creatable = self._creatable()
+
+    def _tag(self, label: str) -> str:
+        """In stats mode, a prefix that records an attempt of `label` so the lineguard can attribute throws to it."""
+        if not self.stats:
+            return ""
+        self.labels.add(label)
+        return f'__a("{label}"); '
+
+    def _capture(self, t: dict) -> str | None:
+        """The interface name to capture a result into, only for a non-null interface we can make (else no variable)."""
+        if t["k"] == "interface" and not t.get("nullable") and t["name"] in self.creatable:
+            return t["name"]
+        return None
 
     # -- producibility and the set of interfaces that can be made as a variable --
 
@@ -386,13 +402,14 @@ class Emitter:
 
     # -- interface members --
 
-    def _call(self, receiver: str, member: dict, capture: str | None = None) -> None:
+    def _call(self, interface: str, receiver: str, member: dict, capture: str | None = None) -> None:
         arities = self._arities(member["args"])
         if arities is None:
             return
+        tag = self._tag(f"{interface}.{member['name']}")
         for arity in arities:
             call = f"{_access(receiver, member['name'])}({', '.join(arity)});"
-            self.lines.append(f"<new {capture}> = {call}" if capture else call)
+            self.lines.append(tag + (f"<new {capture}> = {call}" if capture else call))
 
     def emit_interface(self, name: str, entry: dict) -> None:
         if self.deny.interface(name) or not self._exposed(name):
@@ -420,22 +437,23 @@ class Emitter:
             if self.deny.member(name, member["name"]) or not self._member_exposed(name, member) or not instance:
                 continue
             returned = member["returns"]
-            capture = returned["name"] if returned["k"] == "interface" and returned["name"] in self.creatable else None
-            self._call(receiver, member, capture)
+            capture = self._capture(returned)
+            self._call(name, receiver, member, capture)
         for member in entry["statics"]:
             if self.deny.member(name, member["name"]) or not self._member_exposed(name, member):
                 continue
             returned = member["returns"]
-            capture = returned["name"] if returned["k"] == "interface" and returned["name"] in self.creatable else None
-            self._call(name, member, capture)
+            capture = self._capture(returned)
+            self._call(name, name, member, capture)
         for attribute in entry["attributes"]:
             self._attribute(name, receiver, attribute, instance)
         for kind in ("named", "indexed"):
             if kind in entry["getters"] and instance:
                 index = "<idl_attrname>" if kind == "named" else "<int min=0 max=8>"
                 target = entry["getters"][kind]
-                capture = f"<new {target['name']}> = " if target["k"] == "interface" and target["name"] in self.creatable else ""
-                self.lines.append(f"{capture}{receiver}[{index}];")
+                captured = self._capture(target)
+                capture = f"<new {captured}> = " if captured else ""
+                self.lines.append(f"{self._tag(f'{name}.[]')}{capture}{receiver}[{index}];")
 
     def _attribute(self, interface: str, receiver: str, attribute: dict, instance: bool) -> None:
         if self.deny.member(interface, attribute["name"]):
@@ -445,16 +463,19 @@ class Emitter:
         static = attribute.get("static")
         target = interface if static else receiver
         access = _access(target, attribute["name"])
+        get = self._tag(f"{interface}.{attribute['name']}")
         if static or instance:
-            if attribute["type"]["k"] == "interface" and attribute["type"]["name"] in self.creatable:
-                self.lines.append(f"<new {attribute['type']['name']}> = {access};")
+            captured = self._capture(attribute["type"])
+            if captured:
+                self.lines.append(f"{get}<new {captured}> = {access};")
             else:
-                self.lines.append(f"{access};")
+                self.lines.append(f"{get}{access};")
         if attribute["readonly"] or self.deny.setter(interface) or not (static or instance):
             return
         if not self._producible(attribute["type"]):
             return
-        self.lines.append(f"{access} = {self.named_value(attribute['name'], attribute['type'])};")
+        set_tag = self._tag(f"{interface}.{attribute['name']}=")
+        self.lines.append(f"{set_tag}{access} = {self.named_value(attribute['name'], attribute['type'])};")
 
     # -- static value blocks and assembly --
 
@@ -500,10 +521,11 @@ class Emitter:
         for name, entry in sorted(self.interfaces.items()):
             self.emit_interface(name, entry)
 
+        lineguard = "!lineguard try { <line> } catch(e) { __c(e); }" if self.stats else "!lineguard try { <line> } catch(e) { }"
         out = [
             f"# Generated by servo_fuzz from Servo WebIDL {self.model['servo']}. Do not edit.",
-            "<root root=true> = <lines count=1000>",
-            "!lineguard try { <line> } catch(e) { }",
+            f"<root root=true> = <lines count={self.line_count}>",
+            lineguard,
             f"!include {DOMATO}/rules/common.txt",
             "",
         ]
@@ -538,13 +560,40 @@ class Emitter:
         return creators
 
 
-def emit(model: dict, exposed: dict, denylist: Denylist | None = None) -> str:
-    return Emitter(model, exposed, denylist or Denylist()).text()
+def emit(model: dict, exposed: dict, denylist: Denylist | None = None, stats: bool = False, lines: int = 1000) -> str:
+    return Emitter(model, exposed, denylist or Denylist(), stats, lines).text()
+
+
+def label_set(model: dict, exposed: dict) -> set[str]:
+    """Every member label the generator can attempt, for the validity report's denominator."""
+    emitter = Emitter(model, exposed, Denylist(), stats=True)
+    emitter.text()
+    return emitter.labels
 
 
 # -- Domato driver: load the generated JS grammar and produce testcases --
 
-_drivers: dict[str, "Driver"] = {}
+# Buckets every throw by kind and attributes it to the member that __a() last recorded, then prints one
+# `servo-fuzz-stats` line. `signature.py` never matches that line, so classification is unchanged.
+STATS_HELPER = """
+var __stats = {attempts: {}, throws: {}, members: {}};
+function __a(label) { __stats.__cur = label; __stats.attempts[label] = (__stats.attempts[label] || 0) + 1; }
+function __c(e) {
+  var k;
+  var name = e && e.name;
+  if (name === "TypeError") k = /null|undefined|not an object/.test("" + e) ? "null_receiver" : "type_error";
+  else if (name === "ReferenceError") k = "reference_error";
+  else if (name === "RangeError") k = "range_error";
+  else if (typeof DOMException !== "undefined" && e instanceof DOMException) k = "dom:" + name;
+  else k = "other:" + (name || typeof e);
+  __stats.throws[k] = (__stats.throws[k] || 0) + 1;
+  var label = __stats.__cur;
+  if (label) { (__stats.members[label] = __stats.members[label] || {})[k] = (__stats.members[label][k] || 0) + 1; }
+}
+function __report() { try { console.log("servo-fuzz-stats " + JSON.stringify(__stats)); } catch (e) {} }
+"""
+
+_drivers: dict[tuple[str, bool], "Driver"] = {}
 _lock = threading.Lock()
 
 
@@ -557,26 +606,28 @@ def _domato():
     return grammar, generator
 
 
-def grammar_file(build, model: dict) -> Path:
+def grammar_file(build, model: dict, stats: bool = False) -> Path:
     """The generated JS grammar for `build`, written once per build and Servo commit (gitignored cache)."""
-    path = idl.IDL_DATA / f"servo-js-{build.name}-{model['servo']}.txt"
+    suffix = "-stats" if stats else ""
+    path = idl.IDL_DATA / f"servo-js{suffix}-{build.name}-{model['servo']}.txt"
     if not path.exists():
         exposed = probe.exposed(build, model)
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(emit(model, exposed))
+        path.write_text(emit(model, exposed, stats=stats, lines=150 if stats else 1000))
     return path
 
 
 class Driver:
     """Loads the JS grammar and Domato's HTML/CSS grammars once, then generates seeded testcases."""
 
-    def __init__(self, build):
+    def __init__(self, build, stats: bool = False):
         grammar, generator = _domato()
         self.generator = generator
+        self.stats = stats
         self.model = idl.load_model(Path(build.servo_dir))
         self.servo = self.model["servo"]
         self.harness = _harness_commit()
-        js = grammar_file(build, self.model)
+        js = grammar_file(build, self.model, stats)
         self.js = grammar.Grammar()
         if self.js.parse_from_file(str(js)):
             raise RuntimeError(f"errors parsing generated grammar {js}")
@@ -586,7 +637,7 @@ class Driver:
         self.css.parse_from_file(str(DOMATO / "rules/css.txt"))
         self.html.add_import("cssgrammar", self.css)
         self.js.add_import("cssgrammar", self.css)
-        self.template = (DOMATO / "template.html").read_text()
+        self.template = _instrument((DOMATO / "template.html").read_text()) if stats else (DOMATO / "template.html").read_text()
 
     def sample(self, seed: int) -> str:
         random.seed(seed)
@@ -595,16 +646,22 @@ class Driver:
         return header + body
 
 
+def _instrument(template: str) -> str:
+    """Adds the stats helper and a report call after onload to Domato's template."""
+    template = template.replace("function freememory()", STATS_HELPER + "\nfunction freememory()", 1)
+    return template.replace("onload=jsfuzzer()", 'onload="jsfuzzer();__report()"', 1)
+
+
 def _harness_commit() -> str:
     return idl.git_head(ROOT)
 
 
-def generate(count: int, out: Path, build) -> list[Path]:
+def generate(count: int, out: Path, build, stats: bool = False) -> list[Path]:
     out.mkdir(parents=True, exist_ok=True)
     with _lock:
-        driver = _drivers.get(build.name)
+        driver = _drivers.get((build.name, stats))
         if driver is None:
-            driver = _drivers[build.name] = Driver(build)
+            driver = _drivers[(build.name, stats)] = Driver(build, stats)
         files = []
         for i in range(count):
             seed = random.randrange(1 << 63)
