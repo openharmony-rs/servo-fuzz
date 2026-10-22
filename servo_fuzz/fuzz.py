@@ -69,7 +69,7 @@ class Fuzzer:
             batch = root / "batch"
             shutil.rmtree(batch, ignore_errors=True)
             try:
-                testcases = generators.generate(source, self.batch, batch)
+                testcases = generators.generate(source, self.batch, batch, self.target)
             except Exception as error:
                 print(f"generator {source} failed: {error}", flush=True)
                 time.sleep(5)

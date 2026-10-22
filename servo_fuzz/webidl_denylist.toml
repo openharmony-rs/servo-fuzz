@@ -1,0 +1,74 @@
+# Interfaces, members and member names the `webidl` generator must never call, with a reason each.
+# The generator emits nothing for these. Extend it from the validity report.
+
+# Whole interfaces: Servo's internal test and crash helpers.
+[[deny]]
+kind = "interface"
+target = "ServoTestUtils"
+reason = "crashHard()/panic() crash on purpose; only the self-test may call them"
+[[deny]]
+kind = "interface"
+target = "ServoInternals"
+reason = "internal diagnostics, not a web API"
+[[deny]]
+kind = "interface"
+target = "TestRunner"
+reason = "internal test runner, not a web API"
+[[deny]]
+kind = "interface"
+target = "TestWorklet"
+reason = "internal test worklet, not a web API"
+
+# Members that end the testcase or navigate away, so the page never settles for the screenshot.
+[[deny]]
+kind = "member"
+target = "Window.close"
+reason = "ends the testcase"
+[[deny]]
+kind = "member"
+target = "Window.stop"
+reason = "stops loading, page never settles"
+[[deny]]
+kind = "member"
+target = "Window.open"
+reason = "opens another window, nondeterministic"
+[[deny]]
+kind = "member"
+target = "Window.print"
+reason = "print dialog"
+[[deny]]
+kind = "member"
+target = "History.go"
+reason = "navigates away"
+[[deny]]
+kind = "member"
+target = "History.back"
+reason = "navigates away"
+[[deny]]
+kind = "member"
+target = "History.forward"
+reason = "navigates away"
+[[deny]]
+kind = "member"
+target = "Location.assign"
+reason = "navigates away"
+[[deny]]
+kind = "member"
+target = "Location.replace"
+reason = "navigates away"
+[[deny]]
+kind = "member"
+target = "Location.reload"
+reason = "reloads the page"
+
+# Setting any Location attribute navigates away.
+[[deny]]
+kind = "setters_of"
+target = "Location"
+reason = "setting href/hash/etc navigates away"
+
+# Member names, on any interface.
+[[deny]]
+kind = "name"
+target = "setInterval"
+reason = "keeps rendering busy; the page never settles and the run times out"

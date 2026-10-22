@@ -28,8 +28,21 @@ CLASS_TITLES = {
 }
 
 
+SEED_RE = re.compile(r"seed=(\d+)")
+
+
 def finding_id(kind: str, signature: str) -> str:
     return hashlib.sha1(f"{kind}|{signature}".encode()).hexdigest()[:12]
+
+
+def testcase_seed(testcase: Path) -> int | None:
+    """The generator seed recorded in a testcase's header comment, if any."""
+    try:
+        with open(testcase) as f:
+            match = SEED_RE.search(f.readline())
+    except OSError:
+        return None
+    return int(match[1]) if match else None
 
 
 def now() -> str:
@@ -101,6 +114,7 @@ class Store:
                 "class": "known" if known else "untriaged",
                 "known": known,
                 "testcase": testcase.name,
+                "seed": testcase_seed(testcase),
                 "sources": {source: 1},
                 "hits": 1,
                 "first_seen": now(),

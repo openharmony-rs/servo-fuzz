@@ -1,0 +1,97 @@
+import re
+import shutil
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+from servo_fuzz import webidl
+from tests.test_idl import fixture_model, servo_dir
+
+NODE = shutil.which("node") or ("/usr/bin/node" if Path("/usr/bin/node").exists() else None)
+
+
+def all_exposed(model: dict) -> dict:
+    interfaces = {name: True for name in model["interfaces"]}
+    for entry in model["interfaces"].values():
+        interfaces.update({f: True for f in entry["factories"]})
+    members = {}
+    for name, entry in model["interfaces"].items():
+        for member in entry["methods"] + entry["attributes"] + entry["statics"]:
+            if member["pref"]:
+                members[f"{name}.{member['name']}"] = True
+    return {"interfaces": interfaces, "members": members, "servo": model["servo"]}
+
+
+@unittest.skipUnless(servo_dir(), "needs a Servo checkout (SERVO_DIR) for its WebIDL parser")
+class EmitTest(unittest.TestCase):
+    def setUp(self):
+        self.model = fixture_model()
+        self.text = webidl.emit(self.model, all_exposed(self.model))
+
+    def test_creatable(self):
+        emitter = webidl.Emitter(self.model, all_exposed(self.model), webidl.Denylist())
+        self.assertIn("Thing", emitter.creatable)  # via the Gadget factory
+        self.assertIn("Event", emitter.creatable)  # via its constructor
+        self.assertIn("EventTarget", emitter.creatable)
+
+    def test_calls_and_creators(self):
+        self.assertIn("!extends Thing EventTarget", self.text)
+        self.assertRegex(self.text, r"<new Thing nonrecursive> = Gadget\(")
+        self.assertIn("<Thing>.load(", self.text)
+        self.assertIn("Thing.create(", self.text)  # static call on the interface object
+        self.assertIn("<Thing>.href = ", self.text)  # writable attribute setter
+        self.assertNotIn("<Thing>.length = ", self.text)  # readonly attribute
+
+    def test_denylist_applied(self):
+        denylist = webidl.Denylist()
+        denylist.interfaces.add("Thing")
+        text = webidl.emit(self.model, all_exposed(self.model), denylist)
+        self.assertNotIn("<Thing>.load(", text)
+
+    def test_hyphenated_members_use_brackets(self):
+        self.assertEqual(webidl._access("x", "font-family"), 'x["font-family"]')
+        self.assertEqual(webidl._access("x", "setProperty"), "x.setProperty")
+
+    @unittest.skipUnless(NODE, "needs node for the syntax check")
+    def test_generated_scripts_parse(self):
+        grammar, generator = webidl._domato()
+        js = grammar.Grammar()
+        self.assertEqual(js.parse_from_file(self._grammar_file()), 0)
+        html = grammar.Grammar()
+        html.parse_from_file(str(webidl.DOMATO / "rules/html.txt"))
+        css = grammar.Grammar()
+        css.parse_from_file(str(webidl.DOMATO / "rules/css.txt"))
+        html.add_import("cssgrammar", css)
+        js.add_import("cssgrammar", css)
+        template = (webidl.DOMATO / "template.html").read_text()
+        import random
+
+        tmp = Path(self._grammar_file()).with_suffix(".check.js")
+        for seed in range(10):
+            random.seed(seed)
+            page = generator.generate_new_sample(template, html, css, js)
+            scripts = "\n".join(re.findall(r"<script>(.*?)</script>", page, re.S))
+            tmp.write_text(scripts)
+            result = subprocess.run([NODE, "--check", str(tmp)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def _grammar_file(self) -> str:
+        path = Path(webidl.idl.IDL_DATA) / "test-fixture-grammar.txt"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(self.text)
+        return str(path)
+
+
+class DenylistTest(unittest.TestCase):
+    def test_loads(self):
+        denylist = webidl.Denylist()
+        self.assertTrue(denylist.interface("ServoTestUtils"))
+        self.assertTrue(denylist.member("Window", "close"))
+        self.assertTrue(denylist.member("AnyInterface", "setInterval"))
+        self.assertTrue(denylist.setter("Location"))
+        self.assertFalse(denylist.member("HTMLDialogElement", "close"))
+
+
+if __name__ == "__main__":
+    unittest.main()

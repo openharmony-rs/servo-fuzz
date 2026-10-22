@@ -32,8 +32,14 @@ def version(name: str) -> str:
     return result.stdout.strip() or "?"
 
 
-def generate(name: str, count: int, out: Path) -> list[Path]:
+def generate(name: str, count: int, out: Path, build=None) -> list[Path]:
     out.mkdir(parents=True, exist_ok=True)
+    if name == "webidl":
+        from . import webidl
+
+        if build is None:
+            raise ValueError("the webidl generator needs a build")
+        return webidl.generate(count, out, build)
     command, cwd, env = _command(name, count, out)
     subprocess.run(command, cwd=cwd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
     return sorted(out.glob("*.html"))
