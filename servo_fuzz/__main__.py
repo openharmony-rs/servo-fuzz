@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 from . import builds as builds_module
-from . import generators, idl
+from . import generators, idl, probe
 from .fuzz import Fuzzer, Stats
 from .runner import run
 from .store import DATA, Known, Store
@@ -56,6 +56,8 @@ def main() -> int:
     sub.add_parser("report", help="regenerate data/findings.md")
     model = sub.add_parser("idl-model", help="write the WebIDL model of a Servo checkout to data/idl/model-<commit>.json")
     model.add_argument("--servo", help="Servo checkout (default: the target build's)")
+    pro = sub.add_parser("probe", help="ask builds which interfaces and [Pref] members they expose")
+    pro.add_argument("--build", action="append", help="build to probe (default: the target and the reference)")
     sub.add_parser("selftest", help="check that each oracle is detected on every build")
 
     args = parser.parse_args()
@@ -134,6 +136,23 @@ def main() -> int:
         print(path)
         for name, count in idl.summary(model).items():
             print(f"{name:14} {count}")
+        return 0
+
+    if args.command == "probe":
+        results = {}
+        for build in [builds[b] for b in args.build] if args.build else [b for b in (target, reference) if b]:
+            model = idl.load_model(Path(build.servo_dir))
+            results[build.name] = result = probe.exposed(build, model, refresh=True)
+            missing = sorted(name for name, present in result["interfaces"].items() if not present)
+            members = sum(result["members"].values())
+            print(f"{build.name}: {len(result['interfaces']) - len(missing)}/{len(result['interfaces'])} interfaces, "
+                  f"{members}/{len(result['members'])} [Pref] members; {probe.cache_path(build)}")
+            print(f"  not exposed: {' '.join(missing)}")
+        if len(results) == 2:
+            (a, ra), (b, rb) = results.items()
+            for kind in ("interfaces", "members"):
+                differ = sorted(k for k in ra[kind].keys() | rb[kind].keys() if ra[kind].get(k) != rb[kind].get(k))
+                print(f"{kind} that differ between {a} and {b}: {', '.join(differ) or 'none'}")
         return 0
 
     if args.command == "report":

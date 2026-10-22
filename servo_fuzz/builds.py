@@ -17,6 +17,8 @@ ARGS = [
     "--window-size=800x600",
     "--enable-experimental-web-platform-features",
     "--pref=dom_testutils_enabled=true",
+    # The TestBinding interfaces exercise every argument conversion, the densest path from the bindings into the shim.
+    "--pref=dom_testbinding_enabled=true",
 ]
 
 
