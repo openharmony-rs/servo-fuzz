@@ -78,6 +78,12 @@ class ClassifyTest(unittest.TestCase):
         self.assertEqual(c.signature, "euclid/src/size.rs|called `Option::unwrap()` on a `None` value")
         self.assertEqual(c.frames[-1], "euclid::size::Size2D::new")
 
+    def test_panic_in_generated_code(self):
+        for build in ("fuzz-qjs-asan/x86_64-unknown-linux-gnu/checked-release/build/servo-script-bindings-b03f629e2affcc17",
+                      "fuzz-sm-asan/x86_64-unknown-linux-gnu/checked-release/build/servo-script-bindings-9480291b14d951b2"):
+            output = f"no incumbent global (thread Script#1, at /var/target/{build}/out/Bindings/PerformanceBinding.rs:1235)"
+            self.assertEqual(classify(output, [], 1, False).signature, "servo-script-bindings/out/Bindings/PerformanceBinding.rs|no incumbent global")
+
     def test_panic_numbers_normalized(self):
         output = "index out of bounds: the len is 3 but the index is 7 (thread Script#1, at components/script/dom/x.rs:5)"
         self.assertEqual(classify(output, [], 1, False).signature, "components/script/dom/x.rs|index out of bounds: the len is N but the index is N")

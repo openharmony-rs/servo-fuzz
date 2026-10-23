@@ -64,6 +64,8 @@ def _normalize(text: str) -> str:
 
 def _short_path(path: str) -> str:
     path = re.sub(r"^.*/(?:registry/src/[^/]+|git/checkouts/[^/]+/[^/]+)/", "", path)
+    # Build-script output (e.g. the generated bindings) lives under each build's own target directory.
+    path = re.sub(r"^.*/build/([\w-]+?)-[0-9a-f]{16}/out/", r"\1/out/", path)
     path = re.sub(r"^([\w-]+?)-\d+\.\d+\.\d+[^/]*/", r"\1/", path)
     path = re.sub(r"^/.*?/(components|ports|third_party|support)/", r"\1/", path)
     return path
