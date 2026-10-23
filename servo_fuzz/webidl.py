@@ -44,6 +44,7 @@ NAME_HINTS = {
     "src": "<idl_s_url>",
     "uri": "<idl_s_url>",
     "URL": "<idl_s_url>",
+    "pref_name": "<idl_s_pref>",
     "type": "<idl_event>",
 }
 NAMESPACES = {
@@ -501,6 +502,7 @@ class Emitter:
             "<idl_selector> = <idl_s_tag_raw>:nth-child(<int min=0 max=5>)",
         ]
         lines += [f'<idl_event> = "{e}"' for e in events]
+        lines += [f'<idl_s_pref> = "{p}"' for p in self.model.get("prefs") or ["dom_testbinding_enabled"]]
         lines += [f'<idl_s_tag> = "{t}"' for t in tags] or ['<idl_s_tag> = "div"']
         lines += [f"<idl_s_tag_raw> = {t}" for t in tags] or ["<idl_s_tag_raw> = div"]
         lines.append('<idl_s_selector> = "<idl_selector>"')

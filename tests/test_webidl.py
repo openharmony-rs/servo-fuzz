@@ -49,6 +49,10 @@ class EmitTest(unittest.TestCase):
         text = webidl.emit(self.model, all_exposed(self.model), denylist)
         self.assertNotIn("<Thing>.load(", text)
 
+    def test_valid_pref_names(self):
+        self.assertEqual(webidl.NAME_HINTS["pref_name"], "<idl_s_pref>")
+        self.assertIn('<idl_s_pref> = "dom_testbinding_enabled"', self.text)
+
     def test_hyphenated_members_use_brackets(self):
         self.assertEqual(webidl._access("x", "font-family"), 'x["font-family"]')
         self.assertEqual(webidl._access("x", "setProperty"), "x.setProperty")

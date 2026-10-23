@@ -67,6 +67,17 @@ kind = "setters_of"
 target = "Location"
 reason = "setting href/hash/etc navigates away"
 
+# TestBinding methods whose body is `unreachable!("Method should already throw")`: they assume the
+# [EnforceRange] argument conversion always throws first, but an in-range value reaches the body and panics.
+[[deny]]
+kind = "member"
+target = "TestBinding.methodInternalThrowToRejectPromise"
+reason = "unreachable!() reached with an in-range argument; a test-only panic, not web-reachable"
+[[deny]]
+kind = "member"
+target = "TestBinding.staticInternalThrowToRejectPromise"
+reason = "unreachable!() reached with an in-range argument; a test-only panic, not web-reachable"
+
 # Member names, on any interface.
 [[deny]]
 kind = "name"

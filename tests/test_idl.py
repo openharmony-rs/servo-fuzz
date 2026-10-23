@@ -171,11 +171,31 @@ def _types(model: dict):
             yield from walk(attribute["type"])
 
 
+PREFS_RS = """
+pub struct Preferences {
+    pub fonts_default: String,
+    /// doc comment
+    pub dom_testbinding_enabled: bool,
+    // line comment
+    pub layout_threads: i64,
+}
+
+pub fn get() -> Preferences { unimplemented!() }
+"""
+
+
 class TagsTest(unittest.TestCase):
     def test_parse_tags(self):
         tags = idl.parse_tags(CREATE_RS)
         self.assertEqual(tags["svg"], {"a": "SVGAElement", "svg": "SVGSVGElement"})
         self.assertEqual(tags["html"], {"a": "HTMLAnchorElement", "h1": "HTMLHeadingElement"})
+
+    def test_parse_prefs(self):
+        self.assertEqual(
+            idl.parse_prefs(PREFS_RS),
+            ["dom_testbinding_enabled", "fonts_default", "layout_threads"],
+        )
+        self.assertEqual(idl.parse_prefs("no struct here"), [])
 
 
 if __name__ == "__main__":

@@ -17,6 +17,7 @@ CONDITIONAL_START = re.compile(r"\s*// skip-unless ([A-Z_]+) begin\n")
 CONDITIONAL_END = re.compile(r"\s*// skip-unless ([A-Z_]+) end\n")
 EVENT_HANDLERS = {"EventHandlerNonNull", "OnErrorEventHandlerNonNull", "OnBeforeUnloadEventHandlerNonNull"}
 MATCH_ARM_RE = re.compile(r'local_name!\("([^"]+)"\) => make!\((\w+)')
+PREF_FIELD_RE = re.compile(r"^\s*pub (\w+):", re.M)
 
 
 def _webidl(servo_dir: Path):
@@ -179,6 +180,16 @@ def parse_tags(create_rs: str) -> dict:
     return tags
 
 
+def parse_prefs(prefs_rs: str) -> list[str]:
+    """The valid preference names: the field names of the `Preferences` struct, which the pref getters match on."""
+    start = prefs_rs.find("pub struct Preferences {")
+    if start < 0:
+        return []
+    end = prefs_rs.find("\n}", start)
+    body = prefs_rs[start : end if end > 0 else len(prefs_rs)]
+    return sorted(set(PREF_FIELD_RE.findall(body)))
+
+
 def parse(servo_dir: Path, paths: list[Path]):
     WebIDL = _webidl(servo_dir)
     parser = WebIDL.Parser(tempfile.mkdtemp(prefix="servo-fuzz-webidl-"))
@@ -224,6 +235,7 @@ def build_model(servo_dir: Path, paths: list[Path] | None = None) -> dict:
             if attribute["name"].startswith("on") and attribute["type"].get("name") in EVENT_HANDLERS:
                 events.add(attribute["name"][2:])
     create_rs = servo_dir / "components/script/dom/element/create.rs"
+    prefs_rs = servo_dir / "components/config/prefs.rs"
     return {
         "servo": git_head(servo_dir),
         "interfaces": interfaces,
@@ -231,6 +243,7 @@ def build_model(servo_dir: Path, paths: list[Path] | None = None) -> dict:
         "callbacks": callbacks,
         "tags": parse_tags(create_rs.read_text()) if create_rs.exists() else {},
         "events": sorted(events),
+        "prefs": parse_prefs(prefs_rs.read_text()) if prefs_rs.exists() else [],
     }
 
 
