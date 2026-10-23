@@ -35,6 +35,24 @@ class EmitTest(unittest.TestCase):
         self.assertIn("Event", emitter.creatable)  # via its constructor
         self.assertIn("EventTarget", emitter.creatable)
 
+    def test_ancestor_capture_in_fixpoint(self):
+        # Concrete (constructor) makes its abstract parent creatable via an alias; the fixpoint then
+        # follows the parent's returns, so Widget (no creator of its own) becomes creatable too.
+        emitter = webidl.Emitter(self.model, all_exposed(self.model), webidl.Denylist())
+        self.assertIn("AbstractParent", emitter.aliases)
+        self.assertEqual(emitter.aliases["AbstractParent"], "Concrete")
+        self.assertIn("Widget", emitter.creatable)
+        self.assertIn("<new AbstractParent nonrecursive> = <Concrete>;", self.text)
+        self.assertRegex(self.text, r"<new Widget> = <AbstractParent>\.makeWidget\(")
+
+    def test_webgpu_context_dropped(self):
+        # canvas.getContext("webgpu") panics unconditionally, so the context id must not be emitted.
+        self.assertNotIn("webgpu", webidl.CONTEXT_IDS)
+
+    def test_integer_bounds_are_rare(self):
+        # The range bounds carry an explicit low probability instead of 1/N of the picks.
+        self.assertRegex(self.text, r"<idl_num_unsigned_long p=0\.01> = 4294967295")
+
     def test_calls_and_creators(self):
         self.assertIn("!extends Thing EventTarget", self.text)
         self.assertRegex(self.text, r"<new Thing nonrecursive> = Gadget\(")

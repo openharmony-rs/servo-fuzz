@@ -67,8 +67,10 @@ CONTEXT_IDS = {
     "webgl": ("WebGLRenderingContext",),
     "experimental-webgl": ("WebGLRenderingContext",),
     "webgl2": ("WebGL2RenderingContext",),
-    "webgpu": ("GPUCanvasContext",),
+    # "webgpu" omitted: canvas.getContext("webgpu") panics unconditionally (htmlcanvaselement.rs,
+    # "Failed to get WebGPU channel: Disconnected") and the rest of WebGPU is async-only anyway.
 }
+CONTEXT_TYPES = {typ for types in CONTEXT_IDS.values() for typ in types}
 INPUT_TYPES = ["text", "checkbox", "radio", "number", "range", "date", "time", "color", "file",
                "hidden", "submit", "button", "image", "email", "password", "url", "search", "tel"]
 MIME_TYPES = ["", "text/plain", "text/html", "image/png", "image/jpeg", "application/json"]
@@ -189,7 +191,8 @@ class Emitter:
         if t["k"] == "interface":
             return [t["name"]]
         if t["k"] == "union" and member == "getContext":
-            return [m["name"] for m in t["of"] if m["k"] == "interface"]
+            # Only the context types we emit a creator for (CONTEXT_IDS); others would be orphans.
+            return [m["name"] for m in t["of"] if m["k"] == "interface" and m["name"] in CONTEXT_TYPES]
         return []
 
     def _creatable(self) -> set:
@@ -200,6 +203,9 @@ class Emitter:
             if self._exposed(name) and self._constructs(name, entry, creatable):
                 creatable.add(name)
         creatable = {c for c in creatable if c in self.interfaces and self._exposed(c)}
+        # Interfaces with a genuine variable (constructor or captured return), as opposed to the ancestor
+        # aliases below. Only a genuine interface can source an alias, so its creator is never circular.
+        genuine = set(creatable)
 
         changed = True
         while changed:
@@ -210,6 +216,7 @@ class Emitter:
                     continue
                 if name not in creatable and self._constructs(name, entry, creatable):
                     creatable.add(name)
+                    genuine.add(name)
                     changed = True
                 if name not in creatable:
                     continue
@@ -223,19 +230,21 @@ class Emitter:
                     for target in self._returned_interfaces(returned, member["name"]):
                         if target in self.interfaces and self._exposed(target) and target not in creatable:
                             creatable.add(target)
+                            genuine.add(target)
                             changed = True
 
-        # A creatable interface's variable can stand in for its ancestors (Domato `!extends`), so their
-        # members are reachable too. Each ancestor that isn't creatable on its own gets an alias creator
-        # from a genuine descendant, so a receiver always exists. Sorted iteration keeps it deterministic.
-        genuine = set(creatable)
-        for name in sorted(genuine):
-            parent = self.interfaces[name]["parent"]
-            while parent and parent in self.interfaces and self._exposed(parent):
-                if parent not in genuine:
-                    self.aliases.setdefault(parent, name)
-                    creatable.add(parent)
-                parent = self.interfaces[parent]["parent"]
+            # A genuine interface's variable can stand in for its ancestors (Domato `!extends`), so mark
+            # them creatable and let the next pass follow their members too. Each ancestor gets an alias
+            # creator from a genuine descendant, so a receiver always exists; sorted iteration stays
+            # deterministic. Done inside the fixpoint so an ancestor's own return values are captured.
+            for name in sorted(genuine):
+                parent = self.interfaces[name]["parent"]
+                while parent and parent in self.interfaces and self._exposed(parent):
+                    if parent not in creatable:
+                        self.aliases.setdefault(parent, name)
+                        creatable.add(parent)
+                        changed = True
+                    parent = self.interfaces[parent]["parent"]
 
         self.creatable = creatable
         return creatable
@@ -355,10 +364,11 @@ class Emitter:
             lo, hi = INTEGER_RANGES[name]
             small = "<int min=-10 max=10>" if lo < 0 else "<int min=0 max=10>"
             mid = f"<int min={max(lo, -1000)} max={min(hi, 1000)}>"
-            # Weight small and mid values heavily; keep the range bounds (which trip the overflow panics) rare.
-            rules = [small, small, small, mid, "0", "1", "-1", str(lo), str(hi)]
+            # Small and mid values share most of the probability; the range bounds (which trip the
+            # overflow panics) get an explicit ~1% each so they stay rare instead of 1/N of the picks.
+            rules = [small, small, small, mid, "0", "1", "-1", (str(lo), 0.01), (str(hi), 0.01)]
             if hi < 9007199254740991:
-                rules.append(str(hi + 1))
+                rules.append((str(hi + 1), 0.01))
             return rules
         rules = ["<float min=-1000 max=1000>", "<float min=-1000 max=1000>", "0", "-0", "1.5", "-1.5", "1e300", "-1e300"]
         if name.startswith("unrestricted"):
@@ -618,7 +628,11 @@ class Emitter:
         out.append("")
         for sym in sorted(self.value_rules):
             for rule in self.value_rules[sym]:
-                out.append(f"<{sym}> = {rule}")
+                if isinstance(rule, tuple):
+                    text, p = rule
+                    out.append(f"<{sym} p={p}> = {text}")
+                else:
+                    out.append(f"<{sym}> = {rule}")
         out.append("")
         for child, parent in sorted(set(self.extends)):
             out.append(f"!extends {child} {parent}")

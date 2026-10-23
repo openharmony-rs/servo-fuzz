@@ -11,7 +11,7 @@ import subprocess
 from pathlib import Path
 
 from .builds import Build
-from .idl import IDL_DATA
+from .idl import IDL_DATA, MODEL_VERSION
 from .runner import run
 from .store import DATA
 
@@ -80,9 +80,12 @@ def exposed(build: Build, model: dict, refresh: bool = False) -> dict:
     path = cache_path(build)
     if path.exists() and not refresh:
         cached = json.loads(path.read_text())
-        if cached.get("built") == int(os.stat(build.binary).st_mtime) and cached.get("servo") == model["servo"]:
+        if (cached.get("built") == int(os.stat(build.binary).st_mtime)
+                and cached.get("servo") == model["servo"]
+                and cached.get("model_version") == MODEL_VERSION):
             return cached
     result = probe(build, model)
+    result["model_version"] = MODEL_VERSION
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(result, indent=1, sort_keys=True))
     return result

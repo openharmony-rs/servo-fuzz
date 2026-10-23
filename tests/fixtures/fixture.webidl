@@ -95,3 +95,19 @@ namespace Things {
 
 [Exposed=Worker]
 interface WorkerThing {};
+
+// AbstractParent has no creator of its own; it is creatable only as Concrete's ancestor. Widget has
+// no creator but AbstractParent.makeWidget() returns it, so Widget is creatable only if the ancestor
+// step runs inside the creatability fixpoint (so the ancestor's returns are followed afterwards).
+[Exposed=Window]
+interface AbstractParent {
+  Widget makeWidget();
+};
+
+[Exposed=Window]
+interface Concrete : AbstractParent {
+  constructor();
+};
+
+[Exposed=Window]
+interface Widget {};
