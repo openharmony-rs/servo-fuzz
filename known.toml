@@ -56,3 +56,13 @@ issue = "WPT expected CRASH: dom/nodes/moveBefore/moveBefore-disconnected-id-map
 kind = "panic"
 pattern = 'style/servo/animation\.rs\|assertion failed: \*progress >= n'
 issue = "https://github.com/servo/servo/issues/46783"
+
+[[known]]
+kind = "panic"
+pattern = 'components/script/dom/bindings/error\.rs\|assertion failed: JS_IsExceptionPending\(cx\)'
+issue = "https://github.com/servo/servo/issues/44574"
+
+[[known]]
+kind = "panic"
+pattern = 'components/script/dom/window/window\.rs\|assertion failed: self\.webview_id\(\)\.to_string\(\) == webview_id'
+issue = "https://github.com/servo/servo/issues/49183"

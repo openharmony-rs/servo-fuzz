@@ -370,7 +370,9 @@ class Emitter:
             if hi < 9007199254740991:
                 rules.append((str(hi + 1), 0.01))
             return rules
-        rules = ["<float min=-1000 max=1000>", "<float min=-1000 max=1000>", "0", "-0", "1.5", "-1.5", "1e300", "-1e300"]
+        # Huge values get ~1% each: canvas arc()/ellipse() with a 1e300 sweep exhausts memory.
+        rules = ["<float min=-1000 max=1000>", "<float min=-1000 max=1000>", "0", "-0", "1.5", "-1.5",
+                 ("1e300", 0.01), ("-1e300", 0.01)]
         if name.startswith("unrestricted"):
             rules += ["NaN", "Infinity", "-Infinity"]
         return rules

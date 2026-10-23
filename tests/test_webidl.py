@@ -53,6 +53,10 @@ class EmitTest(unittest.TestCase):
         # The range bounds carry an explicit low probability instead of 1/N of the picks.
         self.assertRegex(self.text, r"<idl_num_unsigned_long p=0\.01> = 4294967295")
 
+    def test_huge_doubles_are_rare(self):
+        self.assertIn("<idl_num_double p=0.01> = 1e300", self.text)
+        self.assertIn("<idl_num_double p=0.01> = -1e300", self.text)
+
     def test_calls_and_creators(self):
         self.assertIn("!extends Thing EventTarget", self.text)
         self.assertRegex(self.text, r"<new Thing nonrecursive> = Gadget\(")
