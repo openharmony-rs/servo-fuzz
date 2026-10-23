@@ -30,7 +30,7 @@ INTEGER_RANGES = {
     "long long": (-9007199254740991, 9007199254740991),
     "unsigned long long": (0, 9007199254740991),
 }
-# Member names whose string arguments are a specific kind of string.
+# Argument names whose string value is a specific kind of string, on any interface.
 NAME_HINTS = {
     "selector": "<idl_s_selector>",
     "selectors": "<idl_s_selector>",
@@ -45,8 +45,36 @@ NAME_HINTS = {
     "uri": "<idl_s_url>",
     "URL": "<idl_s_url>",
     "pref_name": "<idl_s_pref>",
-    "type": "<idl_event>",
 }
+# Hints keyed on "Interface.member" (for an argument, or for an attribute by its own name), where the
+# generic name hints would be wrong (e.g. `type` is an event name only on the event methods).
+MEMBER_HINTS = {
+    "EventTarget.addEventListener": {"type": "<idl_event>"},
+    "EventTarget.removeEventListener": {"type": "<idl_event>"},
+    "Document.createEvent": {"interface_": "<idl_event_iface>"},
+    "Document.execCommand": {"commandId": "<idl_command>"},
+    "Element.setAttribute": {"name": "<idl_attrname>"},
+    "Element.getAttribute": {"name": "<idl_attrname>"},
+    "Element.removeAttribute": {"name": "<idl_attrname>"},
+    "Element.hasAttribute": {"name": "<idl_attrname>"},
+    "Element.toggleAttribute": {"name": "<idl_attrname>"},
+    "HTMLInputElement.type": {"type": "<idl_input_type>"},
+}
+# getContext context ids and the interface each can yield (the first that the return union offers).
+CONTEXT_IDS = {
+    "2d": ("CanvasRenderingContext2D", "OffscreenCanvasRenderingContext2D"),
+    "bitmaprenderer": ("ImageBitmapRenderingContext",),
+    "webgl": ("WebGLRenderingContext",),
+    "experimental-webgl": ("WebGLRenderingContext",),
+    "webgl2": ("WebGL2RenderingContext",),
+    "webgpu": ("GPUCanvasContext",),
+}
+INPUT_TYPES = ["text", "checkbox", "radio", "number", "range", "date", "time", "color", "file",
+               "hidden", "submit", "button", "image", "email", "password", "url", "search", "tel"]
+MIME_TYPES = ["", "text/plain", "text/html", "image/png", "image/jpeg", "application/json"]
+COMMANDS = ["bold", "italic", "underline", "insertText", "delete", "selectAll", "undo", "redo",
+            "createLink", "formatBlock", "insertHTML"]
+EVENT_IFACES = ["Event", "CustomEvent", "MouseEvent", "KeyboardEvent", "UIEvent", "HTMLEvents"]
 NAMESPACES = {
     "html": "http://www.w3.org/1999/xhtml",
     "svg": "http://www.w3.org/2000/svg",
@@ -90,12 +118,11 @@ def _access(receiver: str, member: str) -> str:
 class Emitter:
     """Builds the grammar text from the model, emitting only interfaces and members the build exposes."""
 
-    def __init__(self, model: dict, exposed: dict, denylist: Denylist, stats: bool = False, lines: int = 1000):
+    def __init__(self, model: dict, exposed: dict, denylist: Denylist, stats: bool = False):
         self.model = model
         self.exposed = exposed
         self.deny = denylist
         self.stats = stats
-        self.line_count = lines
         self.interfaces = model["interfaces"]
         self.dictionaries = model["dictionaries"]
         self.callbacks = model["callbacks"]
@@ -104,18 +131,21 @@ class Emitter:
         self.helpers: list[str] = []
         self.extends: list[tuple[str, str]] = []
         self.labels: set[str] = set()
+        self.aliases: dict[str, str] = {}
         self.creatable = self._creatable()
 
-    def _tag(self, label: str) -> str:
-        """In stats mode, a prefix that records an attempt of `label` so the lineguard can attribute throws to it."""
+    def _line(self, label: str, recv: str | None, body: str) -> str:
+        """In stats mode, prefix `body` so the lineguard can attribute a throw to `label` and tell a null
+        receiver (recv is the receiver token, re-used via a shared id) from an argument-conversion error."""
         if not self.stats:
-            return ""
+            return body
         self.labels.add(label)
-        return f'__a("{label}"); '
+        return f'__a("{label}"); __stats.__recv = {recv if recv is not None else "1"}; {body}'
 
     def _capture(self, t: dict) -> str | None:
-        """The interface name to capture a result into, only for a non-null interface we can make (else no variable)."""
-        if t["k"] == "interface" and not t.get("nullable") and t["name"] in self.creatable:
+        """The interface name to capture a result into, for any interface we can make (nullable included:
+        Domato guards each new variable with `if (!v) v = GetVariable(...)`)."""
+        if t["k"] == "interface" and t["name"] in self.creatable:
             return t["name"]
         return None
 
@@ -153,6 +183,15 @@ class Emitter:
                 return True
         return False
 
+    def _returned_interfaces(self, t: dict, member: str = "") -> list[str]:
+        """Interface names a return can yield. A union only counts for getContext, the one place we capture
+        each of its members (other union returns would add uncreatable types with no creator line)."""
+        if t["k"] == "interface":
+            return [t["name"]]
+        if t["k"] == "union" and member == "getContext":
+            return [m["name"] for m in t["of"] if m["k"] == "interface"]
+        return []
+
     def _creatable(self) -> set:
         creatable = {"Window", "Document"}
         for namespace in self.model["tags"].values():
@@ -175,20 +214,29 @@ class Emitter:
                 if name not in creatable:
                     continue
                 for member in entry["methods"] + entry["attributes"] + entry["statics"]:
-                    if not self._member_exposed(name, member):
+                    if not self._member_exposed(name, member) or self.deny.member(name, member["name"]):
                         continue
                     returned = member["type"] if "type" in member else member["returns"]
                     args = [] if "type" in member else member["args"]
-                    if returned["k"] == "interface" and not returned.get("nullable"):
-                        target = returned["name"]
-                        if (
-                            target in self.interfaces
-                            and self._exposed(target)
-                            and target not in creatable
-                            and all(self._producible(a["type"]) for a in args if not a["optional"] and not a["variadic"])
-                        ):
+                    if any(not self._producible(a["type"]) for a in args if not a["optional"] and not a["variadic"]):
+                        continue
+                    for target in self._returned_interfaces(returned, member["name"]):
+                        if target in self.interfaces and self._exposed(target) and target not in creatable:
                             creatable.add(target)
                             changed = True
+
+        # A creatable interface's variable can stand in for its ancestors (Domato `!extends`), so their
+        # members are reachable too. Each ancestor that isn't creatable on its own gets an alias creator
+        # from a genuine descendant, so a receiver always exists. Sorted iteration keeps it deterministic.
+        genuine = set(creatable)
+        for name in sorted(genuine):
+            parent = self.interfaces[name]["parent"]
+            while parent and parent in self.interfaces and self._exposed(parent):
+                if parent not in genuine:
+                    self.aliases.setdefault(parent, name)
+                    creatable.add(parent)
+                parent = self.interfaces[parent]["parent"]
+
         self.creatable = creatable
         return creatable
 
@@ -247,9 +295,11 @@ class Emitter:
             self._emit_value(sym, t)
         return f"<{sym}>"
 
-    def named_value(self, name: str, t: dict) -> str:
-        if t["k"] == "string" and not t.get("nullable") and name in NAME_HINTS:
-            return NAME_HINTS[name]
+    def named_value(self, name: str, t: dict, where: str = "") -> str:
+        if t["k"] == "string" and not t.get("nullable"):
+            hint = MEMBER_HINTS.get(where, {}).get(name) or NAME_HINTS.get(name)
+            if hint:
+                return hint
         if t["k"] == "interface" and not t.get("nullable"):
             return f"<{t['name']}>"
         return self.value(t)
@@ -278,7 +328,11 @@ class Emitter:
         elif k == "dictionary":
             rules += self._dictionary(t["name"])
         elif k == "union":
-            rules += [self.value(m) for m in t["of"] if self._producible(m)] or ["null"]
+            members = t["of"]
+            # When a union accepts a callback (e.g. TimerHandler), drop its string form so we don't pass code.
+            if any(m["k"] == "callback" for m in members):
+                members = [m for m in members if m["k"] != "string"]
+            rules += [self.value(m) for m in members if self._producible(m)] or ["null"]
         elif k == "sequence":
             rules += self._sequence(t["of"])
         elif k == "record":
@@ -299,11 +353,14 @@ class Emitter:
     def _numbers(self, name: str) -> list[str]:
         if name in INTEGER_RANGES:
             lo, hi = INTEGER_RANGES[name]
-            rules = [f"<int min=0 max=10>", f"<int min={lo} max={hi}>", "0", "1", "-1", str(lo), str(hi)]
+            small = "<int min=-10 max=10>" if lo < 0 else "<int min=0 max=10>"
+            mid = f"<int min={max(lo, -1000)} max={min(hi, 1000)}>"
+            # Weight small and mid values heavily; keep the range bounds (which trip the overflow panics) rare.
+            rules = [small, small, small, mid, "0", "1", "-1", str(lo), str(hi)]
             if hi < 9007199254740991:
                 rules.append(str(hi + 1))
             return rules
-        rules = ["<float min=-1000 max=1000>", "0", "-0", "1.5", "-1.5", "1e300", "-1e300"]
+        rules = ["<float min=-1000 max=1000>", "<float min=-1000 max=1000>", "0", "-0", "1.5", "-1.5", "1e300", "-1e300"]
         if name.startswith("unrestricted"):
             rules += ["NaN", "Infinity", "-Infinity"]
         return rules
@@ -376,7 +433,7 @@ class Emitter:
 
     # -- arguments --
 
-    def _arities(self, args: list[dict]) -> list[list[str]] | None:
+    def _arities(self, args: list[dict], where: str = "") -> list[list[str]] | None:
         required, optional, variadic = [], [], None
         for a in args:
             if a["variadic"]:
@@ -387,30 +444,41 @@ class Emitter:
                 required.append(a)
         if any(not self._producible(a["type"]) for a in required):
             return None
-        base = [self.named_value(a["name"], a["type"]) for a in required]
+        base = [self.named_value(a["name"], a["type"], where) for a in required]
         arities = [list(base)]
         acc = list(base)
         for a in optional:
             if not self._producible(a["type"]):
                 break
-            acc = acc + [self.named_value(a["name"], a["type"])]
+            acc = acc + [self.named_value(a["name"], a["type"], where)]
             arities.append(list(acc))
         if variadic and self._producible(variadic["type"]):
-            item = self.named_value(variadic["name"], variadic["type"])
+            item = self.named_value(variadic["name"], variadic["type"], where)
             arities.append(acc + [item])
             arities.append(acc + [item, item, item])
         return arities[:5]
 
     # -- interface members --
 
-    def _call(self, interface: str, receiver: str, member: dict, capture: str | None = None) -> None:
-        arities = self._arities(member["args"])
+    def _call(self, interface: str, receiver: str, member: dict, capture: str | None, recv: str | None) -> None:
+        where = f"{interface}.{member['name']}"
+        arities = self._arities(member["args"], where)
         if arities is None:
             return
-        tag = self._tag(f"{interface}.{member['name']}")
         for arity in arities:
             call = f"{_access(receiver, member['name'])}({', '.join(arity)});"
-            self.lines.append(tag + (f"<new {capture}> = {call}" if capture else call))
+            body = f"<new {capture}> = {call}" if capture else call
+            self.lines.append(self._line(where, recv, body))
+
+    def _get_context(self, interface: str, receiver: str, member: dict, recv: str | None) -> None:
+        """getContext returns a union, so capture each context id into the concrete type the union offers."""
+        offered = set(self._returned_interfaces(member["returns"], "getContext"))
+        for cid, types in CONTEXT_IDS.items():
+            for typ in types:
+                if typ in offered and typ in self.creatable:
+                    body = f'<new {typ}> = {_access(receiver, "getContext")}("{cid}");'
+                    self.lines.append(self._line(f"{interface}.getContext", recv, body))
+                    break
 
     def emit_interface(self, name: str, entry: dict) -> None:
         if self.deny.interface(name) or not self._exposed(name):
@@ -432,31 +500,35 @@ class Emitter:
                         for arity in arities:
                             self.helpers.append(f"<new {name} nonrecursive> = {factory}({', '.join(arity)});")
 
-        receiver = name if namespace else f"<{name}>"
         instance = name in self.creatable or namespace
+        if namespace:
+            receiver, recv = name, None
+        elif self.stats:
+            receiver = recv = f"<{name} id=r>"
+        else:
+            receiver, recv = f"<{name}>", f"<{name}>"
         for member in entry["methods"]:
             if self.deny.member(name, member["name"]) or not self._member_exposed(name, member) or not instance:
                 continue
             returned = member["returns"]
-            capture = self._capture(returned)
-            self._call(name, receiver, member, capture)
+            if member["name"] == "getContext" and returned["k"] == "union":
+                self._get_context(name, receiver, member, recv)
+                continue
+            self._call(name, receiver, member, self._capture(returned), recv)
         for member in entry["statics"]:
             if self.deny.member(name, member["name"]) or not self._member_exposed(name, member):
                 continue
-            returned = member["returns"]
-            capture = self._capture(returned)
-            self._call(name, name, member, capture)
+            self._call(name, name, member, self._capture(member["returns"]), None)
         for attribute in entry["attributes"]:
-            self._attribute(name, receiver, attribute, instance)
+            self._attribute(name, receiver, attribute, instance, recv)
         for kind in ("named", "indexed"):
             if kind in entry["getters"] and instance:
                 index = "<idl_attrname>" if kind == "named" else "<int min=0 max=8>"
-                target = entry["getters"][kind]
-                captured = self._capture(target)
-                capture = f"<new {captured}> = " if captured else ""
-                self.lines.append(f"{self._tag(f'{name}.[]')}{capture}{receiver}[{index}];")
+                captured = self._capture(entry["getters"][kind])
+                prefix = f"<new {captured}> = " if captured else ""
+                self.lines.append(self._line(f"{name}.[]", recv, f"{prefix}{receiver}[{index}];"))
 
-    def _attribute(self, interface: str, receiver: str, attribute: dict, instance: bool) -> None:
+    def _attribute(self, interface: str, receiver: str, attribute: dict, instance: bool, recv: str | None) -> None:
         if self.deny.member(interface, attribute["name"]):
             return
         if not self._member_exposed(interface, attribute):
@@ -464,19 +536,18 @@ class Emitter:
         static = attribute.get("static")
         target = interface if static else receiver
         access = _access(target, attribute["name"])
-        get = self._tag(f"{interface}.{attribute['name']}")
+        at = None if static else recv
+        where = f"{interface}.{attribute['name']}"
         if static or instance:
             captured = self._capture(attribute["type"])
-            if captured:
-                self.lines.append(f"{get}<new {captured}> = {access};")
-            else:
-                self.lines.append(f"{get}{access};")
+            prefix = f"<new {captured}> = " if captured else ""
+            self.lines.append(self._line(where, at, f"{prefix}{access};"))
         if attribute["readonly"] or self.deny.setter(interface) or not (static or instance):
             return
         if not self._producible(attribute["type"]):
             return
-        set_tag = self._tag(f"{interface}.{attribute['name']}=")
-        self.lines.append(f"{set_tag}{access} = {self.named_value(attribute['name'], attribute['type'])};")
+        value = self.named_value(attribute["name"], attribute["type"], where)
+        self.lines.append(self._line(f"{where}=", at, f"{access} = {value};"))
 
     # -- static value blocks and assembly --
 
@@ -491,7 +562,11 @@ class Emitter:
         ]
         # Vocabulary that js.txt would normally provide, defined here so the grammar stands alone.
         lines += [f"<eventhandler> = eventhandler{i}" for i in range(1, 6)]
-        lines += [f'<idl_attrname> = "{a}"' for a in ("id", "class", "style", "href", "src", "title", "data-x", "name", "type")]
+        lines += [f'<idl_attrname> = "{a}"' for a in self._attr_names()]
+        lines += [f'<idl_input_type> = "{t}"' for t in INPUT_TYPES]
+        lines += [f'<idl_mime> = "{m}"' for m in MIME_TYPES]
+        lines += [f'<idl_command> = "{c}"' for c in COMMANDS]
+        lines += [f'<idl_event_iface> = "{e}"' for e in EVENT_IFACES]
         lines += [
             "<idl_selector> = *",
             "<idl_selector> = <idl_s_tag_raw>",
@@ -519,6 +594,14 @@ class Emitter:
         ]
         return lines
 
+    def _attr_names(self) -> list[str]:
+        """Content-attribute names to try: the common ones plus the reflected IDL attributes of elements."""
+        names = {"id", "class", "style", "href", "src", "title", "name", "type", "value", "data-x", "hidden"}
+        for iface, entry in self.interfaces.items():
+            if iface.endswith("Element"):
+                names.update(a["name"].lower() for a in entry["attributes"] if a["name"].isalpha())
+        return sorted(names)
+
     def text(self) -> str:
         for name, entry in sorted(self.interfaces.items()):
             self.emit_interface(name, entry)
@@ -526,7 +609,7 @@ class Emitter:
         lineguard = "!lineguard try { <line> } catch(e) { __c(e); }" if self.stats else "!lineguard try { <line> } catch(e) { }"
         out = [
             f"# Generated by servo_fuzz from Servo WebIDL {self.model['servo']}. Do not edit.",
-            f"<root root=true> = <lines count={self.line_count}>",
+            "<root root=true> = <line>",
             lineguard,
             f"!include {DOMATO}/rules/common.txt",
             "",
@@ -544,6 +627,7 @@ class Emitter:
         out.append("!end lines")
         out += ["", "!begin helperlines"]
         out += self._element_creators()
+        out += [f"<new {parent} nonrecursive> = <{child}>;" for parent, child in sorted(self.aliases.items())]
         out += self.helpers
         out += ["!end helperlines", ""]
         return "\n".join(out)
@@ -562,8 +646,8 @@ class Emitter:
         return creators
 
 
-def emit(model: dict, exposed: dict, denylist: Denylist | None = None, stats: bool = False, lines: int = 1000) -> str:
-    return Emitter(model, exposed, denylist or Denylist(), stats, lines).text()
+def emit(model: dict, exposed: dict, denylist: Denylist | None = None, stats: bool = False) -> str:
+    return Emitter(model, exposed, denylist or Denylist(), stats).text()
 
 
 def label_set(model: dict, exposed: dict) -> set[str]:
@@ -579,11 +663,11 @@ def label_set(model: dict, exposed: dict) -> set[str]:
 # `servo-fuzz-stats` line. `signature.py` never matches that line, so classification is unchanged.
 STATS_HELPER = """
 var __stats = {attempts: {}, throws: {}, members: {}};
-function __a(label) { __stats.__cur = label; __stats.attempts[label] = (__stats.attempts[label] || 0) + 1; }
+function __a(label) { __stats.__cur = label; __stats.__recv = 1; __stats.attempts[label] = (__stats.attempts[label] || 0) + 1; }
 function __c(e) {
   var k;
   var name = e && e.name;
-  if (name === "TypeError") k = /null|undefined|not an object/.test("" + e) ? "null_receiver" : "type_error";
+  if (name === "TypeError") k = (__stats.__recv == null) ? "null_receiver" : "type_error";
   else if (name === "ReferenceError") k = "reference_error";
   else if (name === "RangeError") k = "range_error";
   else if (typeof DOMException !== "undefined" && e instanceof DOMException) k = "dom:" + name;
@@ -608,17 +692,6 @@ def _domato():
     return grammar, generator
 
 
-def grammar_file(build, model: dict, stats: bool = False) -> Path:
-    """The generated JS grammar for `build`, written once per build and Servo commit (gitignored cache)."""
-    suffix = "-stats" if stats else ""
-    path = idl.IDL_DATA / f"servo-js{suffix}-{build.name}-{model['servo']}.txt"
-    if not path.exists():
-        exposed = probe.exposed(build, model)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(emit(model, exposed, stats=stats, lines=150 if stats else 1000))
-    return path
-
-
 class Driver:
     """Loads the JS grammar and Domato's HTML/CSS grammars once, then generates seeded testcases."""
 
@@ -629,10 +702,12 @@ class Driver:
         self.model = idl.load_model(Path(build.servo_dir))
         self.servo = self.model["servo"]
         self.harness = _harness_commit()
-        js = grammar_file(build, self.model, stats)
+        # Emitting is cheap (~10 ms) and depends on the denylist, the probe and this module, so build it
+        # fresh each time rather than caching it keyed only on the Servo commit.
+        text = emit(self.model, probe.exposed(build, self.model), stats=stats)
         self.js = grammar.Grammar()
-        if self.js.parse_from_file(str(js)):
-            raise RuntimeError(f"errors parsing generated grammar {js}")
+        if self.js.parse_from_string(text):
+            raise RuntimeError("errors parsing the generated grammar")
         self.html = grammar.Grammar()
         self.html.parse_from_file(str(DOMATO / "rules/html.txt"))
         self.css = grammar.Grammar()
@@ -658,12 +733,15 @@ def _harness_commit() -> str:
     return idl.git_head(ROOT)
 
 
-def generate(count: int, out: Path, build, stats: bool = False) -> list[Path]:
+def generate(count: int, out: Path, build, stats: bool = False, lines: int | None = None) -> list[Path]:
     out.mkdir(parents=True, exist_ok=True)
     with _lock:
         driver = _drivers.get((build.name, stats))
         if driver is None:
             driver = _drivers[(build.name, stats)] = Driver(build, stats)
+        # Domato reads these module globals (one main block plus five event-handler blocks per testcase).
+        driver.generator._N_MAIN_LINES = lines if lines is not None else 1000
+        driver.generator._N_EVENTHANDLER_LINES = min(lines, 500) if lines is not None else 500
         files = []
         for i in range(count):
             seed = random.randrange(1 << 63)

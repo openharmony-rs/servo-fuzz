@@ -61,6 +61,54 @@ kind = "member"
 target = "Location.reload"
 reason = "reloads the page"
 
+# Document.open()/write()/writeln() replace the document and leave readyState at "loading", so
+# servoshell -x never reaches screenshot readiness and the run times out; close() pairs with them.
+[[deny]]
+kind = "member"
+target = "Document.open"
+reason = "empties the document and leaves it in 'loading'; the page never settles"
+[[deny]]
+kind = "member"
+target = "Document.write"
+reason = "empties the document after load; the page never settles"
+[[deny]]
+kind = "member"
+target = "Document.writeln"
+reason = "empties the document after load; the page never settles"
+[[deny]]
+kind = "member"
+target = "Document.close"
+reason = "pairs with document.open/write; leaves the page unsettled"
+
+# WebDriver automation hooks that Window.webidl exposes to every page ("Shouldn't be public").
+# window.webdriverWindow(id) panics at window.rs:1977; the others are automation-only, not web APIs.
+[[deny]]
+kind = "member"
+target = "Window.webdriverWindow"
+reason = "WebDriver hook, not a web API; panics at window.rs:1977 (reported separately)"
+[[deny]]
+kind = "member"
+target = "Window.webdriverElement"
+reason = "WebDriver hook, not a web API"
+[[deny]]
+kind = "member"
+target = "Window.webdriverFrame"
+reason = "WebDriver hook, not a web API"
+[[deny]]
+kind = "member"
+target = "Window.webdriverShadowRoot"
+reason = "WebDriver hook, not a web API"
+
+# form.submit()/requestSubmit() reload the testcase, so the page navigates away before it settles.
+[[deny]]
+kind = "member"
+target = "HTMLFormElement.submit"
+reason = "navigates away (reloads the testcase)"
+[[deny]]
+kind = "member"
+target = "HTMLFormElement.requestSubmit"
+reason = "navigates away (reloads the testcase)"
+
 # Setting any Location attribute navigates away.
 [[deny]]
 kind = "setters_of"

@@ -53,6 +53,23 @@ class EmitTest(unittest.TestCase):
         self.assertEqual(webidl.NAME_HINTS["pref_name"], "<idl_s_pref>")
         self.assertIn('<idl_s_pref> = "dom_testbinding_enabled"', self.text)
 
+    def test_event_name_only_for_event_members(self):
+        # addEventListener's `type` is an event name (member hint); it is no longer a blanket name hint.
+        self.assertIn("addEventListener(<idl_event>", self.text)
+        self.assertNotIn("type", webidl.NAME_HINTS)
+
+    def test_integers_weighted_small(self):
+        # The small-value rule is repeated so most generated integers are small, not range bounds.
+        self.assertGreaterEqual(self.text.count("<idl_num_unsigned_long> = <int min=0 max=10>"), 2)
+
+    def test_nullable_return_is_captured(self):
+        # Thing.item is `getter Thing? item(...)`; a nullable interface return now yields a variable.
+        self.assertIn("<new Thing> = <Thing>[", self.text)
+
+    def test_stats_tracks_receiver(self):
+        text = webidl.emit(self.model, all_exposed(self.model), stats=True)
+        self.assertIn("__stats.__recv = ", text)
+
     def test_hyphenated_members_use_brackets(self):
         self.assertEqual(webidl._access("x", "font-family"), 'x["font-family"]')
         self.assertEqual(webidl._access("x", "setProperty"), "x.setProperty")
@@ -94,6 +111,9 @@ class DenylistTest(unittest.TestCase):
         self.assertTrue(denylist.member("Window", "close"))
         self.assertTrue(denylist.member("AnyInterface", "setInterval"))
         self.assertTrue(denylist.setter("Location"))
+        self.assertTrue(denylist.member("Document", "open"))
+        self.assertTrue(denylist.member("Window", "webdriverWindow"))
+        self.assertTrue(denylist.member("HTMLFormElement", "submit"))
         self.assertFalse(denylist.member("HTMLDialogElement", "close"))
 
 

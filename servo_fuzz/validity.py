@@ -53,16 +53,16 @@ def _stats(log: str) -> dict | None:
     return json.loads(matches[-1]) if matches else None
 
 
-def measure(build: Build, count: int, timeout: float, workers: int = 8) -> tuple[Report, set[str]]:
+def measure(build: Build, count: int, timeout: float, workers: int = 8, lines: int = 200) -> tuple[Report, set[str]]:
     model = load_model(Path(build.servo_dir))
     universe = webidl.label_set(model, probe.exposed(build, model))
     work = DATA / "work" / "validity"
-    testcases = generators.generate("webidl", count, work / "pages", build, stats=True)
+    testcases = generators.generate("webidl", count, work / "pages", build, stats=True, lines=lines)
     report = Report()
 
     def once(index_testcase):
         index, testcase = index_testcase
-        return run(build, testcase, work / f"run-{index % workers}", timeout)
+        return run(build, testcase, work / f"run-{index}", timeout)
 
     with ThreadPoolExecutor(workers) as pool:
         for outcome in pool.map(once, enumerate(testcases)):

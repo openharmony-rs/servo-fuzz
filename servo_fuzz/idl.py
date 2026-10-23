@@ -252,8 +252,12 @@ def git_head(servo_dir: Path) -> str:
     return result.stdout.strip() or "unknown"
 
 
+# Bump when the model's shape changes, so stale caches from an older parser are ignored.
+MODEL_VERSION = 2
+
+
 def model_path(servo_dir: Path) -> Path:
-    return IDL_DATA / f"model-{git_head(servo_dir)}.json"
+    return IDL_DATA / f"model-v{MODEL_VERSION}-{git_head(servo_dir)}.json"
 
 
 def write_model(servo_dir: Path, out: Path | None = None) -> tuple[dict, Path]:
