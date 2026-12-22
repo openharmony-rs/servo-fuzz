@@ -14,6 +14,7 @@ from pathlib import Path
 
 from . import idl, probe
 from .builds import ROOT
+from .generators import guard_body_preamble
 from .probe import is_exposed
 
 DENYLIST = Path(__file__).resolve().parent / "webidl_denylist.toml"
@@ -30,6 +31,8 @@ INTEGER_RANGES = {
     "long long": (-9007199254740991, 9007199254740991),
     "unsigned long long": (0, 9007199254740991),
 }
+METHOD_WEIGHT = 2
+GC_PROBABILITY = 0.005
 # Argument names whose string value is a specific kind of string, on any interface.
 NAME_HINTS = {
     "selector": "<idl_s_selector>",
@@ -70,6 +73,7 @@ CONTEXT_IDS = {
     # "webgpu" omitted: canvas.getContext("webgpu") panics unconditionally (htmlcanvaselement.rs,
     # "Failed to get WebGPU channel: Disconnected") and the rest of WebGPU is async-only anyway.
 }
+FRESH_CANVAS = {"HTMLCanvasElement": 'document.createElement("canvas")', "OffscreenCanvas": "new OffscreenCanvas(256, 256)"}
 CONTEXT_TYPES = {typ for types in CONTEXT_IDS.values() for typ in types}
 INPUT_TYPES = ["text", "checkbox", "radio", "number", "range", "date", "time", "color", "file",
                "hidden", "submit", "button", "image", "email", "password", "url", "search", "tel"]
@@ -95,6 +99,10 @@ class Denylist:
         self.members = {e["target"] for e in entries if e["kind"] == "member"}
         self.names = {e["target"] for e in entries if e["kind"] == "name"}
         self.no_setters = {e["target"] for e in entries if e["kind"] == "setters_of"}
+        self.bounded = {e["target"] for e in entries if e["kind"] == "bounded"}
+        self.values = {e["target"]: e["value"] for e in entries if e["kind"] == "value"}
+        self.creators = [(e["target"], e["value"]) for e in entries if e["kind"] == "creator"]
+        self.rules = [(e["target"], e["value"]) for e in entries if e["kind"] == "rule"]
 
     def interface(self, name: str) -> bool:
         return name in self.interfaces
@@ -142,7 +150,7 @@ class Emitter:
         if not self.stats:
             return body
         self.labels.add(label)
-        return f'__a("{label}"); __stats.__recv = {recv if recv is not None else "1"}; {body}'
+        return f'__at("{label}"); __stats.__recv = {recv if recv is not None else "1"}; {body}'
 
     def _capture(self, t: dict) -> str | None:
         """The interface name to capture a result into, for any interface we can make (nullable included:
@@ -199,6 +207,7 @@ class Emitter:
         creatable = {"Window", "Document"}
         for namespace in self.model["tags"].values():
             creatable.update(namespace.values())
+        creatable.update(name for name, _ in self.deny.creators)
         for name, entry in self.interfaces.items():
             if self._exposed(name) and self._constructs(name, entry, creatable):
                 creatable.add(name)
@@ -305,6 +314,11 @@ class Emitter:
         return f"<{sym}>"
 
     def named_value(self, name: str, t: dict, where: str = "") -> str:
+        key = f"{where}.{name}"
+        if key in self.deny.values:
+            return self.deny.values[key]
+        if t["k"] == "number" and not t.get("nullable") and (where in self.deny.bounded or key in self.deny.bounded):
+            return self._bounded_number(t["name"])
         if t["k"] == "string" and not t.get("nullable"):
             hint = MEMBER_HINTS.get(where, {}).get(name) or NAME_HINTS.get(name)
             if hint:
@@ -377,6 +391,12 @@ class Emitter:
             rules += ["NaN", "Infinity", "-Infinity"]
         return rules
 
+    def _bounded_number(self, name: str) -> str:
+        if name in INTEGER_RANGES:
+            lo, hi = INTEGER_RANGES[name]
+            return f"<int min={max(lo, -1000)} max={min(hi, 1000)}>"
+        return "<float min=-1000 max=1000>"
+
     def _strings(self, name: str) -> list[str]:
         if name == "ByteString":
             return ['""', '"abc"', '"text/plain"', '"a=b; c=d"']
@@ -391,7 +411,7 @@ class Emitter:
         optional = [m for m in members if not m["required"] and self._producible(m["type"])]
 
         def literal(selected):
-            return "{" + ", ".join(f"{self._key(m['name'])}: {self.named_value(m['name'], m['type'])}" for m in selected) + "}"
+            return "{" + ", ".join(f"{self._key(m['name'])}: {self.named_value(m['name'], m['type'], name)}" for m in selected) + "}"
 
         rules = [literal(required)]
         if optional:
@@ -480,7 +500,8 @@ class Emitter:
         for arity in arities:
             call = f"{_access(receiver, member['name'])}({', '.join(arity)});"
             body = f"<new {capture}> = {call}" if capture else call
-            self.lines.append(self._line(where, recv, body))
+            # Domato picks lines uniformly, and attribute reads otherwise outnumber calls, where most bugs are.
+            self.lines += [self._line(where, recv, body)] * METHOD_WEIGHT
 
     def _get_context(self, interface: str, receiver: str, member: dict, recv: str | None) -> None:
         """getContext returns a union, so capture each context id into the concrete type the union offers."""
@@ -488,8 +509,13 @@ class Emitter:
         for cid, types in CONTEXT_IDS.items():
             for typ in types:
                 if typ in offered and typ in self.creatable:
-                    body = f'<new {typ}> = {_access(receiver, "getContext")}("{cid}");'
-                    self.lines.append(self._line(f"{interface}.getContext", recv, body))
+                    # A canvas has one context type, and getContext returns null for any other. Reusing canvases
+                    # left most WebGL lines with a null receiver, so only a fresh canvas's context is captured.
+                    fresh = FRESH_CANVAS[interface]
+                    body = f'<new {typ}> = {fresh}.getContext("{cid}");'
+                    self.lines.append(self._line(f"{interface}.getContext", None, body))
+                    shared = f'{_access(receiver, "getContext")}("{cid}");'
+                    self.lines.append(self._line(f"{interface}.getContext", recv, shared))
                     break
 
     def emit_interface(self, name: str, entry: dict) -> None:
@@ -501,13 +527,13 @@ class Emitter:
 
         if not namespace:
             for signature in entry["constructors"]:
-                arities = self._arities(signature)
+                arities = self._arities(signature, f"{name}.constructor")
                 if arities is not None:
                     for arity in arities:
                         self.helpers.append(f"<new {name} nonrecursive> = new {name}({', '.join(arity)});")
             for factory, signatures in entry["factories"].items():
                 for signature in signatures:
-                    arities = self._arities(signature)
+                    arities = self._arities(signature, f"{name}.{factory}")
                     if arities is not None:
                         for arity in arities:
                             self.helpers.append(f"<new {name} nonrecursive> = {factory}({', '.join(arity)});")
@@ -550,7 +576,8 @@ class Emitter:
         access = _access(target, attribute["name"])
         at = None if static else recv
         where = f"{interface}.{attribute['name']}"
-        if static or instance:
+        # Reading an event handler attribute only returns what was stored; those lines were 10% of the grammar.
+        if (static or instance) and not attribute["name"].startswith("on"):
             captured = self._capture(attribute["type"])
             prefix = f"<new {captured}> = " if captured else ""
             self.lines.append(self._line(where, at, f"{prefix}{access};"))
@@ -627,6 +654,7 @@ class Emitter:
             "",
         ]
         out += self._preamble()
+        out += [f"<{name}> = {value}" for name, value in self.deny.rules]
         out.append("")
         for sym in sorted(self.value_rules):
             for rule in self.value_rules[sym]:
@@ -645,6 +673,7 @@ class Emitter:
         out += self._element_creators()
         out += [f"<new {parent} nonrecursive> = <{child}>;" for parent, child in sorted(self.aliases.items())]
         out += self.helpers
+        out += [f"<new {name} nonrecursive> = {value};" for name, value in self.deny.creators if self._exposed(name)]
         out += ["!end helperlines", ""]
         return "\n".join(out)
 
@@ -675,11 +704,11 @@ def label_set(model: dict, exposed: dict) -> set[str]:
 
 # -- Domato driver: load the generated JS grammar and produce testcases --
 
-# Buckets every throw by kind and attributes it to the member that __a() last recorded, then prints one
+# Buckets every throw by kind and attributes it to the member that __at() last recorded, then prints one
 # `servo-fuzz-stats` line. `signature.py` never matches that line, so classification is unchanged.
 STATS_HELPER = """
 var __stats = {attempts: {}, throws: {}, members: {}};
-function __a(label) { __stats.__cur = label; __stats.__recv = 1; __stats.attempts[label] = (__stats.attempts[label] || 0) + 1; }
+function __at(label) { __stats.__cur = label; __stats.__recv = 1; __stats.attempts[label] = (__stats.attempts[label] || 0) + 1; }
 function __c(e) {
   var k;
   var name = e && e.name;
@@ -693,6 +722,211 @@ function __c(e) {
   if (label) { (__stats.members[label] = __stats.members[label] || {})[k] = (__stats.members[label][k] || 0) + 1; }
 }
 function __report() { try { console.log("servo-fuzz-stats " + JSON.stringify(__stats)); } catch (e) {} }
+"""
+
+# IndexedDB hands out its objects asynchronously, and generated lines run synchronously. So open a database as the page
+# parses, for the event handlers that run before load, and start the testcase in a later callback, with an active
+# transaction and a cursor to use. A quarter of the testcases open it at load instead and start in `upgradeneeded`, where
+# the schema can change, and a quarter also run in a worker or load video and audio. `test-wait` holds off servoshell's
+# --exit until the testcase has run.
+PNG_URL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAEklEQVR4nGP4z8DwHx9mGBkKAMLXf4EvceABAAAAAElFTkSuQmCC"
+WAV_URL = "data:audio/wav;base64,UklGRkQDAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YSADAACAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgA=="
+MP4_URL = "data:video/mp4;base64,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"
+BOOTSTRAP = """
+var __db = null, __tx = null, __store = null, __cursor = null, __loaded = false, __done = false, __finished = false;
+function __finish() {
+  if (__finished) return;
+  __finished = true;
+  try { document.documentElement.removeAttribute("class"); } catch (e) { }
+  if (window.__report) __report();
+}
+function __go() {
+  if (__done) return;
+  __done = true;
+  var worker = __WORKER__ && __startWorker();
+  try { jsfuzzer(); } catch (e) { }
+  if (worker) setTimeout(__finish, 3000); else __finish();
+}
+// Runs the same main block in a dedicated worker, where the interfaces it can use exist and the rest of its lines throw.
+function __startWorker() {
+  try {
+    var parts = ["var window = self, __db = null, __tx = null, __store = null, __cursor = null, __a = {};",
+      "var document = {getElementById: function() { return null; }, body: {}};",
+      "var runcount = {jsfuzzer: 0, eventhandler1: 0, eventhandler2: 0, eventhandler3: 0, eventhandler4: 0, eventhandler5: 0};"];
+    var functions = [GetVariable, SetVariable, freememory, jsfuzzer, eventhandler1, eventhandler2, eventhandler3, eventhandler4,
+      eventhandler5, __keep, __webgpu, __prepare, __seed];
+    for (var f of functions) parts.push(String(f));
+    parts.push("__prepare().then(function() { try { jsfuzzer(); } catch (e) { } postMessage('done'); });");
+    var worker = new Worker(URL.createObjectURL(new Blob([parts.join("\\n")])));
+    worker.onmessage = __finish;
+    worker.onerror = __finish;
+    return worker;
+  } catch (e) { return null; }
+}
+function __run() {
+  if (!__db || !__loaded) return;
+  try {
+    __tx = __db.transaction("s", "readwrite");
+    __store = __tx.objectStore("s");
+    __store.put({v: 1});
+    __store.put({v: 2});
+    var c = __store.openCursor();
+    c.onsuccess = function() { __cursor = c.result; __go(); };
+    c.onerror = __go;
+  } catch (e) { __go(); }
+}
+function __open() {
+  try {
+    var r = indexedDB.open("fuzz", 1);
+    r.onupgradeneeded = function() {
+      __db = r.result;
+      __tx = r.transaction;
+      __store = __db.createObjectStore("s", {autoIncrement: true});
+      __store.createIndex("i", "v");
+      if (__UPGRADE__) __go();
+    };
+    r.onsuccess = function() { __db = r.result; __run(); };
+    r.onerror = function() { __go(); };
+    r.onblocked = function() { __go(); };
+  } catch (e) { __go(); }
+}
+// Objects that sit behind a promise or a callback, or only come from one specific setup. Generated lines can't get at
+// them; denylist creators and __seed hand these out by interface name.
+var __a = {};
+function __keep(type, object) { if (object) __a[type] = object; return object; }
+function __webgpu(d) {
+  __keep("GPUDevice", d);
+  __keep("GPUQueue", d.queue);
+  __keep("GPUSupportedLimits", d.limits);
+  __keep("GPUSupportedFeatures", d.features);
+  var b = GPUBufferUsage, t = GPUTextureUsage;
+  __keep("GPUBuffer", d.createBuffer({size: 256, usage: b.COPY_DST | b.COPY_SRC | b.STORAGE | b.UNIFORM | b.VERTEX}));
+  var texture = __keep("GPUTexture", d.createTexture({size: [64, 64], format: "rgba8unorm",
+    usage: t.COPY_DST | t.COPY_SRC | t.RENDER_ATTACHMENT | t.TEXTURE_BINDING}));
+  var view = __keep("GPUTextureView", texture.createView());
+  var code = "@vertex fn v() -> @builtin(position) vec4f { return vec4f(); } " +
+    "@fragment fn f() -> @location(0) vec4f { return vec4f(); } @compute @workgroup_size(1) fn c() { }";
+  var module = __keep("GPUShaderModule", d.createShaderModule({code: code}));
+  __keep("GPUSampler", d.createSampler());
+  __keep("GPUQuerySet", d.createQuerySet({type: "occlusion", count: 4}));
+  __keep("GPUComputePipeline", d.createComputePipeline({layout: "auto", compute: {module: module, entryPoint: "c"}}));
+  __keep("GPURenderPipeline", d.createRenderPipeline({layout: "auto", vertex: {module: module, entryPoint: "v"},
+    fragment: {module: module, entryPoint: "f", targets: [{format: "rgba8unorm"}]}}));
+  __keep("GPUCommandEncoder", d.createCommandEncoder());
+  __keep("GPUComputePassEncoder", d.createCommandEncoder().beginComputePass());
+  __keep("GPURenderPassEncoder", d.createCommandEncoder().beginRenderPass({colorAttachments: [
+    {view: view, loadOp: "clear", storeOp: "store"}]}));
+  __keep("GPURenderBundleEncoder", d.createRenderBundleEncoder({colorFormats: ["rgba8unorm"]}));
+}
+function __prepare() {
+  var jobs = [];
+  function job(make) { try { jobs.push(make()); } catch (e) { } }
+  job(function() { return createImageBitmap(new OffscreenCanvas(8, 8)).then(function(b) { __keep("ImageBitmap", b); }); });
+  // Elements with loaded content, because drawImage, texImage2D and the like return early on one without. Generated lines
+  // use them unaffected, and a media load mustn't hold up the testcase, so they get a short time limit.
+  function media(tag, type, url, event) {
+    job(function() {
+      return new Promise(function(resolve) {
+        var element = document.createElement(tag);
+        element.addEventListener(event, function() { __keep(type, element); resolve(); });
+        element.addEventListener("error", resolve);
+        element.src = url;
+        setTimeout(resolve, 1000);
+      });
+    });
+  }
+  media("img", "HTMLImageElement", "__PNG__", "load");
+  if (__MEDIA__) {
+    media("video", "HTMLVideoElement", "__MP4__", "canplay");
+    media("audio", "HTMLAudioElement", "__WAV__", "canplay");
+  }
+  job(function() {
+    return crypto.subtle.generateKey({name: "AES-GCM", length: 256}, true, ["encrypt", "decrypt", "wrapKey", "unwrapKey"])
+      .then(function(k) { __keep("CryptoKey", k); });
+  });
+  job(function() {
+    return navigator.gpu.requestAdapter().then(function(a) {
+      __keep("GPUAdapter", a);
+      return a.requestDevice();
+    }).then(__webgpu);
+  });
+  job(function() { __keep("GPUCanvasContext", document.createElement("canvas").getContext("webgpu")); });
+  job(function() {
+    var sheet = new CSSStyleSheet();
+    sheet.replaceSync("@keyframes k { from { color: red } } @media all { a { color: red } } " +
+      "@font-feature-values f { @styleset { x: 1 } } @property --p { syntax: '*'; inherits: false } " +
+      "@font-face { font-family: x } @supports (color: red) { a { color: red } } @layer l { a { color: red } }");
+    for (var rule of sheet.cssRules) {
+      __keep(rule.constructor.name, rule);
+      if (rule.cssRules) for (var inner of rule.cssRules) __keep(inner.constructor.name, inner);
+      if (rule.styleset) __keep("CSSFontFeatureValuesMap", rule.styleset);
+      if (rule.constructor.name == "CSSFontFaceRule") __keep("CSSFontFaceDescriptors", rule.style);
+    }
+  });
+  job(function() {
+    new ReadableStream({start: function(c) { __keep("ReadableStreamDefaultController", c); }});
+    new ReadableStream({type: "bytes", start: function(c) { __keep("ReadableByteStreamController", c); }});
+    new WritableStream({start: function(c) { __keep("WritableStreamDefaultController", c); }});
+    new TransformStream({start: function(c) { __keep("TransformStreamDefaultController", c); }});
+  });
+  job(function() {
+    var gl = __keep("WebGLRenderingContext", document.createElement("canvas").getContext("webgl"));
+    __keep("ANGLEInstancedArrays", gl.getExtension("ANGLE_instanced_arrays"));
+    __keep("OESVertexArrayObject", gl.getExtension("OES_vertex_array_object"));
+  });
+  job(function() {
+    var observer = new MutationObserver(function() { });
+    observer.observe(document, {attributes: true});
+    document.documentElement.setAttribute("data-x", "1");
+    __keep("MutationRecord", observer.takeRecords()[0]);
+    observer.disconnect();
+  });
+  job(function() { __keep("IDBKeyRange", IDBKeyRange.bound(1, 9)); });
+  job(function() { __keep("PerformanceNavigationTiming", performance.getEntriesByType("navigation")[0]); });
+  job(function() { return navigator.permissions.query({name: "geolocation"}).then(function(s) { __keep("PermissionStatus", s); }); });
+  return Promise.allSettled(jobs);
+}
+var __prepared = __prepare();
+// Generated lines can replace window.onload and body.onload, so neither of those starts the testcase.
+window.addEventListener("load", function() {
+  __prepared.then(function() {
+    __loaded = true;
+    if (__UPGRADE__) __open(); else __run();
+  });
+});
+setTimeout(__go, 6000);
+if (!__UPGRADE__) __open();
+var __seeds = {};
+// Domato falls back on the fuzzervars when a variable turns out null. Types whose creators mostly fail get one object
+// that works, so that their lines still have a receiver.
+function __seed(fuzzervars) {
+  function seed(type, make) {
+    try {
+      if (!__seeds[type]) __seeds[type] = make();
+      if (__seeds[type]) SetVariable(fuzzervars, __seeds[type], type);
+    } catch (e) { }
+  }
+  seed("ShadowRoot", function() { return document.createElement("div").attachShadow({mode: "open"}); });
+  seed("Range", function() { return document.createRange(); });
+  seed("DOMMatrix", function() { return new DOMMatrix(); });
+  seed("DOMMatrixReadOnly", function() { return new DOMMatrixReadOnly(); });
+  seed("DocumentFragment", function() { return document.createDocumentFragment(); });
+  seed("OffscreenCanvas", function() { return new OffscreenCanvas(256, 256); });
+  seed("TrustedTypePolicy", function() {
+    var same = function(s) { return s; };
+    return trustedTypes.createPolicy("seed", {createHTML: same, createScript: same, createScriptURL: same});
+  });
+  seed("ElementInternals", function() {
+    if (!customElements.get("x-seed")) customElements.define("x-seed", class extends HTMLElement { });
+    return document.createElement("x-seed").attachInternals();
+  });
+  for (var type in __a) SetVariable(fuzzervars, __a[type], type);
+  if (__db) SetVariable(fuzzervars, __db, "IDBDatabase");
+  if (__tx) SetVariable(fuzzervars, __tx, "IDBTransaction");
+  if (__store) SetVariable(fuzzervars, __store, "IDBObjectStore");
+  if (__cursor) SetVariable(fuzzervars, __cursor, "IDBCursor");
+  if (__store) try { SetVariable(fuzzervars, __store.index("i"), "IDBIndex"); } catch (e) { }
+}
 """
 
 _drivers: dict[tuple[str, bool], "Driver"] = {}
@@ -730,19 +964,34 @@ class Driver:
         self.css.parse_from_file(str(DOMATO / "rules/css.txt"))
         self.html.add_import("cssgrammar", self.css)
         self.js.add_import("cssgrammar", self.css)
-        self.template = _instrument((DOMATO / "template.html").read_text()) if stats else (DOMATO / "template.html").read_text()
+        template = (DOMATO / "template.html").read_text()
+        bootstrap = BOOTSTRAP.replace("__PNG__", PNG_URL).replace("__MP4__", MP4_URL).replace("__WAV__", WAV_URL)
+        template = template.replace("function freememory()", bootstrap + "\nfunction freememory()", 1)
+        template = template.replace("<html>", '<html class="test-wait">', 1).replace(" onload=jsfuzzer()", "", 1)
+        self.template = _instrument(template) if stats else template
 
     def sample(self, seed: int) -> str:
         random.seed(seed)
-        body = self.generator.generate_new_sample(self.template, self.html, self.css, self.js)
+        template = self.template
+        for flag in ("__UPGRADE__", "__WORKER__", "__MEDIA__"):
+            template = template.replace(flag, "true" if random.random() < 0.25 else "false")
+        body = guard_body_preamble(self.generator.generate_new_sample(template, self.html, self.css, self.js))
+        body = body.replace("SetVariable(fuzzervars, window, 'Window');", "__seed(fuzzervars);\nSetVariable(fuzzervars, window, 'Window');")
+        # Lifetime bugs need a GC at the right moment. Domato picks most lines for the variables they reuse, so a line in the
+        # grammar without any would hardly ever come up.
+        lines = []
+        for line in body.split("\n"):
+            if line.startswith("try { ") and random.random() < GC_PROBABILITY:
+                lines.append("try { TestUtils.gc(); } catch(e) { }")
+            lines.append(line)
+        body = "\n".join(lines)
         header = f"<!-- servo-fuzz webidl seed={seed} servo={self.servo} harness={self.harness} -->\n"
         return header + body
 
 
 def _instrument(template: str) -> str:
-    """Adds the stats helper and a report call after onload to Domato's template."""
-    template = template.replace("function freememory()", STATS_HELPER + "\nfunction freememory()", 1)
-    return template.replace("onload=jsfuzzer()", 'onload="jsfuzzer();__report()"', 1)
+    """Adds the stats helper, which the bootstrap calls after the testcase, to Domato's template."""
+    return template.replace("function freememory()", STATS_HELPER + "\nfunction freememory()", 1)
 
 
 def _harness_commit() -> str:
@@ -752,9 +1001,11 @@ def _harness_commit() -> str:
 def generate(count: int, out: Path, build, stats: bool = False, lines: int | None = None) -> list[Path]:
     out.mkdir(parents=True, exist_ok=True)
     with _lock:
-        driver = _drivers.get((build.name, stats))
+        # Keyed on the denylist's mtime, so that a running campaign picks up its edits.
+        key = (build.name, stats, DENYLIST.stat().st_mtime_ns)
+        driver = _drivers.get(key)
         if driver is None:
-            driver = _drivers[(build.name, stats)] = Driver(build, stats)
+            driver = _drivers[key] = Driver(build, stats)
         # Domato reads these module globals (one main block plus five event-handler blocks per testcase).
         driver.generator._N_MAIN_LINES = lines if lines is not None else 1000
         driver.generator._N_EVENTHANDLER_LINES = min(lines, 500) if lines is not None else 500

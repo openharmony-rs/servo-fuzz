@@ -24,6 +24,13 @@ def _command(name: str, count: int, out: Path) -> tuple[list[str], Path, dict[st
 
 
 NAMES = ["domato", "freedom", "minerva"]
+# Domato starts every function with this line, unguarded. If an event handler removed <body> first, it throws and the
+# whole block, including the testcase's main one, doesn't run.
+BODY_PREAMBLE = "SetVariable(fuzzervars, document.body.firstChild, 'Element');"
+
+
+def guard_body_preamble(text: str) -> str:
+    return text.replace(BODY_PREAMBLE, f"try {{ {BODY_PREAMBLE} }} catch(e) {{ }}")
 
 
 def version(name: str) -> str:
@@ -42,4 +49,8 @@ def generate(name: str, count: int, out: Path, build=None, stats: bool = False, 
         return webidl.generate(count, out, build, stats, lines)
     command, cwd, env = _command(name, count, out)
     subprocess.run(command, cwd=cwd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-    return sorted(out.glob("*.html"))
+    testcases = sorted(out.glob("*.html"))
+    if name == "domato":
+        for testcase in testcases:
+            testcase.write_text(guard_body_preamble(testcase.read_text()))
+    return testcases

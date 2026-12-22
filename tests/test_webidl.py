@@ -65,6 +65,16 @@ class EmitTest(unittest.TestCase):
         self.assertIn("<Thing>.href = ", self.text)  # writable attribute setter
         self.assertNotIn("<Thing>.length = ", self.text)  # readonly attribute
 
+    def test_bounded_and_value_overrides(self):
+        emitter = webidl.Emitter(self.model, all_exposed(self.model), webidl.Denylist())
+        emitter.deny.bounded.add("Some.member")
+        emitter.deny.values["Some.other.arg"] = "<idl_custom>"
+        long_type = {"k": "number", "name": "long"}
+        self.assertEqual(emitter.named_value("x", long_type, "Some.member"), "<int min=-1000 max=1000>")
+        self.assertEqual(emitter.named_value("x", {"k": "number", "name": "double"}, "Some.member"), "<float min=-1000 max=1000>")
+        self.assertEqual(emitter.named_value("arg", long_type, "Some.other"), "<idl_custom>")
+        self.assertEqual(emitter.named_value("x", long_type, "Some.other"), emitter.value(long_type))
+
     def test_denylist_applied(self):
         denylist = webidl.Denylist()
         denylist.interfaces.add("Thing")

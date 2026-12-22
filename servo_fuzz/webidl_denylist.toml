@@ -1,5 +1,10 @@
 # Interfaces, members and member names the `webidl` generator must never call, with a reason each.
 # The generator emits nothing for these. Extend it from the validity report.
+# A running campaign picks up edits to this file.
+# `bounded` (target "Interface.member", "Interface.member.argument" or "Dictionary.member"; "Interface.constructor" for
+# constructors) keeps the member but leaves the extreme numbers out. `value` replaces the value of one argument or
+# dictionary member with `value`, a grammar rule. Both avoid a known panic without giving up the API.
+# `creator` (target an interface) adds `value`, an expression, as a way to create it. `rule` is described further down.
 
 # Whole interfaces: Servo's internal test and crash helpers.
 [[deny]]
@@ -126,8 +131,829 @@ kind = "member"
 target = "TestBinding.staticInternalThrowToRejectPromise"
 reason = "unreachable!() reached with an in-range argument; a test-only panic, not web-reachable"
 
+# Rejected-promise helpers whose rejection has no incumbent global, a test-only panic in the generated bindings
+# ("no incumbent global"); campaigns 2 and 3 found five signatures of it.
+[[deny]]
+kind = "member"
+target = "TestBinding.returnRejectedPromise"
+reason = "rejection without an incumbent global panics in the bindings; test-only"
+[[deny]]
+kind = "member"
+target = "TestBinding.promiseRejectNative"
+reason = "rejection without an incumbent global panics in the bindings; test-only"
+
 # Member names, on any interface.
 [[deny]]
 kind = "name"
 target = "setInterval"
 reason = "keeps rendering busy; the page never settles and the run times out"
+
+# Known panics that crowd out the rest of a testcase. They are in the campaign reports, so the extreme value isn't needed
+# again; see `bounded` and `value` at the top of this file.
+[[deny]]
+kind = "bounded"
+target = "WebGL2RenderingContext.compressedTexImage2D"
+reason = "srcOffset + srcLengthOverride overflows u32"
+[[deny]]
+kind = "bounded"
+target = "WebGL2RenderingContext.compressedTexSubImage2D"
+reason = "srcOffset + srcLengthOverride overflows u32"
+[[deny]]
+kind = "bounded"
+target = "Window.moveTo"
+reason = "euclid unwrap on i32 extremes"
+[[deny]]
+kind = "bounded"
+target = "Window.moveBy"
+reason = "x + origin.x overflows i32"
+[[deny]]
+kind = "bounded"
+target = "Window.resizeTo"
+reason = "overflow on i32 extremes"
+[[deny]]
+kind = "bounded"
+target = "Window.resizeBy"
+reason = "x + size.width overflows i32"
+[[deny]]
+kind = "bounded"
+target = "Window.createImageBitmap"
+reason = "euclid add overflow on i32 extremes"
+[[deny]]
+kind = "bounded"
+target = "CanvasRenderingContext2D.getImageData"
+reason = "adjust_size_sign and pixels::clip negate i32::MIN"
+[[deny]]
+kind = "bounded"
+target = "CanvasRenderingContext2D.putImageData"
+reason = "adjust_size_sign and pixels::clip negate i32::MIN"
+[[deny]]
+kind = "bounded"
+target = "OffscreenCanvasRenderingContext2D.getImageData"
+reason = "adjust_size_sign and pixels::clip negate i32::MIN"
+[[deny]]
+kind = "bounded"
+target = "OffscreenCanvasRenderingContext2D.putImageData"
+reason = "adjust_size_sign and pixels::clip negate i32::MIN"
+[[deny]]
+kind = "bounded"
+target = "WebGLRenderingContext.readPixels"
+reason = "pixels::clip negates i32::MIN"
+[[deny]]
+kind = "bounded"
+target = "WebGL2RenderingContext.readPixels"
+reason = "pixels::clip negates i32::MIN"
+[[deny]]
+kind = "value"
+target = "WebGL2RenderingContext.readPixels.dstData"
+value = "new Uint8Array(<idl_bufsize>)"
+reason = "a DataView has no element size: byte_size().unwrap() panics"
+[[deny]]
+kind = "bounded"
+target = "MouseEventInit.button"
+reason = "button + 1 overflows i16"
+[[deny]]
+kind = "bounded"
+target = "PointerEventInit.button"
+reason = "button + 1 overflows i16"
+[[deny]]
+kind = "bounded"
+target = "WheelEventInit.button"
+reason = "button + 1 overflows i16"
+[[deny]]
+kind = "bounded"
+target = "MouseEvent.initMouseEvent.buttonArg"
+reason = "button + 1 overflows i16"
+[[deny]]
+kind = "bounded"
+target = "PerformanceMarkOptions.startTime"
+reason = "1e300 overflows CrossProcessInstant"
+[[deny]]
+kind = "value"
+target = "ImportNodeOptions.customElementRegistry"
+value = "undefined"
+reason = "importNode on a document without a registry panics when the option is present"
+[[deny]]
+kind = "member"
+target = "AudioContext.close"
+reason = "after close, currentTime and AudioParam.value panic with RecvError"
+
+# Test-only interfaces behind a pref: no page can reach their panics, and TestBinding alone was 11% of the grammar lines.
+[[deny]]
+kind = "interface"
+target = "TestBinding"
+reason = "test-only, not a web API"
+[[deny]]
+kind = "interface"
+target = "TestBindingIterable"
+reason = "test-only, not a web API"
+[[deny]]
+kind = "interface"
+target = "TestBindingMaplikeWithInterface"
+reason = "test-only, not a web API"
+[[deny]]
+kind = "interface"
+target = "TestBindingMaplikeWithInterfaceMaplike"
+reason = "test-only, not a web API"
+[[deny]]
+kind = "interface"
+target = "TestBindingMaplikeWithPrimitive"
+reason = "test-only, not a web API"
+[[deny]]
+kind = "interface"
+target = "TestBindingMaplikeWithPrimitiveMaplike"
+reason = "test-only, not a web API"
+[[deny]]
+kind = "interface"
+target = "TestBindingPairIterable"
+reason = "test-only, not a web API"
+[[deny]]
+kind = "interface"
+target = "TestBindingPairIterableIterator"
+reason = "test-only, not a web API"
+[[deny]]
+kind = "interface"
+target = "TestBindingProxy"
+reason = "test-only, not a web API"
+[[deny]]
+kind = "interface"
+target = "TestBindingSetlikeWithInterface"
+reason = "test-only, not a web API"
+[[deny]]
+kind = "interface"
+target = "TestBindingSetlikeWithInterfaceSetlike"
+reason = "test-only, not a web API"
+[[deny]]
+kind = "interface"
+target = "TestBindingSetlikeWithPrimitive"
+reason = "test-only, not a web API"
+[[deny]]
+kind = "interface"
+target = "TestBindingSetlikeWithPrimitiveSetlike"
+reason = "test-only, not a web API"
+[[deny]]
+kind = "interface"
+target = "TestNS"
+reason = "test-only, not a web API"
+
+# IndexedDB objects from the bootstrap in webidl.py, whose store is called "s" and index "i".
+[[deny]]
+kind = "creator"
+target = "IDBDatabase"
+value = "__db"
+reason = "bootstrap"
+[[deny]]
+kind = "creator"
+target = "IDBTransaction"
+value = "__tx"
+reason = "bootstrap"
+[[deny]]
+kind = "creator"
+target = "IDBObjectStore"
+value = "__store"
+reason = "bootstrap"
+[[deny]]
+kind = "creator"
+target = "IDBCursor"
+value = "__cursor"
+reason = "bootstrap"
+[[deny]]
+kind = "value"
+target = "IDBDatabase.transaction.storeNames"
+value = '"s"'
+reason = "the name of an existing store"
+[[deny]]
+kind = "value"
+target = "IDBDatabase.deleteObjectStore.name"
+value = '"s"'
+reason = "the name of an existing store"
+[[deny]]
+kind = "value"
+target = "IDBTransaction.objectStore.name"
+value = '"s"'
+reason = "the name of an existing store"
+[[deny]]
+kind = "value"
+target = "IDBObjectStore.index.name"
+value = '"i"'
+reason = "the name of an existing index"
+[[deny]]
+kind = "value"
+target = "IDBObjectStore.deleteIndex.name"
+value = '"i"'
+reason = "the name of an existing index"
+
+# Creators that succeed, for interfaces whose generated creators mostly throw or return null.
+[[deny]]
+kind = "creator"
+target = "ShadowRoot"
+value = 'document.createElement("div").attachShadow({mode: "open"})'
+reason = "only some elements accept a shadow root, and only once"
+[[deny]]
+kind = "creator"
+target = "TrustedTypePolicy"
+value = 'trustedTypes.createPolicy("p<int min=0 max=9999>", {createHTML: function(s) { return s; }, createScript: function(s) { return s; }, createScriptURL: function(s) { return s; }})'
+reason = "createHTML and friends throw on a policy without the callback"
+[[deny]]
+kind = "value"
+target = "DOMMatrix.constructor.init"
+value = "[1, 0, 0, 1, <int min=-100 max=100>, <int min=-100 max=100>]"
+reason = "a random init is rarely a valid matrix, so most DOMMatrix receivers were null"
+[[deny]]
+kind = "value"
+target = "DOMMatrixReadOnly.constructor.init"
+value = "[1, 0, 0, 1, <int min=-100 max=100>, <int min=-100 max=100>]"
+reason = "a random init is rarely a valid matrix, so most receivers were null"
+
+# Memory exhaustion: arc and ellipse with a huge sweep (CanvasPath::ellipse never clamps it) and roundRect with huge values.
+[[deny]]
+kind = "bounded"
+target = "CanvasRenderingContext2D.arc"
+reason = "exhausts memory with huge values"
+[[deny]]
+kind = "bounded"
+target = "CanvasRenderingContext2D.arcTo"
+reason = "exhausts memory with huge values"
+[[deny]]
+kind = "bounded"
+target = "CanvasRenderingContext2D.ellipse"
+reason = "exhausts memory with huge values"
+[[deny]]
+kind = "bounded"
+target = "CanvasRenderingContext2D.roundRect"
+reason = "exhausts memory with huge values"
+[[deny]]
+kind = "bounded"
+target = "OffscreenCanvasRenderingContext2D.arc"
+reason = "exhausts memory with huge values"
+[[deny]]
+kind = "bounded"
+target = "OffscreenCanvasRenderingContext2D.arcTo"
+reason = "exhausts memory with huge values"
+[[deny]]
+kind = "bounded"
+target = "OffscreenCanvasRenderingContext2D.ellipse"
+reason = "exhausts memory with huge values"
+[[deny]]
+kind = "bounded"
+target = "OffscreenCanvasRenderingContext2D.roundRect"
+reason = "exhausts memory with huge values"
+[[deny]]
+kind = "bounded"
+target = "Path2D.arc"
+reason = "exhausts memory with huge values"
+[[deny]]
+kind = "bounded"
+target = "Path2D.arcTo"
+reason = "exhausts memory with huge values"
+[[deny]]
+kind = "bounded"
+target = "Path2D.ellipse"
+reason = "exhausts memory with huge values"
+[[deny]]
+kind = "bounded"
+target = "Path2D.roundRect"
+reason = "exhausts memory with huge values"
+[[deny]]
+kind = "value"
+target = "CanvasRenderingContext2D.roundRect.radii"
+value = "<int min=0 max=50>"
+reason = "exhausts memory with huge radii"
+[[deny]]
+kind = "value"
+target = "OffscreenCanvasRenderingContext2D.roundRect.radii"
+value = "<int min=0 max=50>"
+reason = "exhausts memory with huge radii"
+[[deny]]
+kind = "value"
+target = "Path2D.roundRect.radii"
+value = "<int min=0 max=50>"
+reason = "exhausts memory with huge radii"
+[[deny]]
+kind = "bounded"
+target = "BaseAudioContext.createBuffer"
+reason = "allocates channels * length without a limit"
+[[deny]]
+kind = "value"
+target = "IDBFactory.deleteDatabase.name"
+value = '"other"'
+reason = "db.transaction() after deleting its database panics (CreateTransaction failed: DbNotFound)"
+[[deny]]
+kind = "value"
+target = "CSS.supports.property"
+value = '"color"'
+reason = "CSS.supports() with an empty property panics in supports_rule.rs"
+
+# Objects from __prepare in the bootstrap in webidl.py, which generated lines have no way to get at.
+[[deny]]
+kind = "creator"
+target = "ImageBitmap"
+value = "__a.ImageBitmap"
+reason = "bootstrap"
+[[deny]]
+kind = "creator"
+target = "CryptoKey"
+value = "__a.CryptoKey"
+reason = "bootstrap"
+[[deny]]
+kind = "creator"
+target = "GPUAdapter"
+value = "__a.GPUAdapter"
+reason = "bootstrap"
+[[deny]]
+kind = "creator"
+target = "GPUDevice"
+value = "__a.GPUDevice"
+reason = "bootstrap"
+[[deny]]
+kind = "creator"
+target = "GPUQueue"
+value = "__a.GPUQueue"
+reason = "bootstrap"
+[[deny]]
+kind = "creator"
+target = "GPUSupportedLimits"
+value = "__a.GPUSupportedLimits"
+reason = "bootstrap"
+[[deny]]
+kind = "creator"
+target = "GPUSupportedFeatures"
+value = "__a.GPUSupportedFeatures"
+reason = "bootstrap"
+[[deny]]
+kind = "creator"
+target = "GPUBuffer"
+value = "__a.GPUBuffer"
+reason = "bootstrap"
+[[deny]]
+kind = "creator"
+target = "GPUTexture"
+value = "__a.GPUTexture"
+reason = "bootstrap"
+[[deny]]
+kind = "creator"
+target = "GPUTextureView"
+value = "__a.GPUTextureView"
+reason = "bootstrap"
+[[deny]]
+kind = "creator"
+target = "GPUShaderModule"
+value = "__a.GPUShaderModule"
+reason = "bootstrap"
+[[deny]]
+kind = "creator"
+target = "GPUSampler"
+value = "__a.GPUSampler"
+reason = "bootstrap"
+[[deny]]
+kind = "creator"
+target = "GPUQuerySet"
+value = "__a.GPUQuerySet"
+reason = "bootstrap"
+[[deny]]
+kind = "creator"
+target = "GPUComputePipeline"
+value = "__a.GPUComputePipeline"
+reason = "bootstrap"
+[[deny]]
+kind = "creator"
+target = "GPURenderPipeline"
+value = "__a.GPURenderPipeline"
+reason = "bootstrap"
+[[deny]]
+kind = "creator"
+target = "GPUCommandEncoder"
+value = "__a.GPUCommandEncoder"
+reason = "bootstrap"
+[[deny]]
+kind = "creator"
+target = "GPUComputePassEncoder"
+value = "__a.GPUComputePassEncoder"
+reason = "bootstrap"
+[[deny]]
+kind = "creator"
+target = "GPURenderPassEncoder"
+value = "__a.GPURenderPassEncoder"
+reason = "bootstrap"
+[[deny]]
+kind = "creator"
+target = "GPURenderBundleEncoder"
+value = "__a.GPURenderBundleEncoder"
+reason = "bootstrap"
+[[deny]]
+kind = "creator"
+target = "GPUCanvasContext"
+value = "__a.GPUCanvasContext"
+reason = "bootstrap"
+[[deny]]
+kind = "creator"
+target = "CSSKeyframesRule"
+value = "__a.CSSKeyframesRule"
+reason = "bootstrap"
+[[deny]]
+kind = "creator"
+target = "CSSKeyframeRule"
+value = "__a.CSSKeyframeRule"
+reason = "bootstrap"
+[[deny]]
+kind = "creator"
+target = "CSSMediaRule"
+value = "__a.CSSMediaRule"
+reason = "bootstrap"
+[[deny]]
+kind = "creator"
+target = "CSSFontFeatureValuesRule"
+value = "__a.CSSFontFeatureValuesRule"
+reason = "bootstrap"
+[[deny]]
+kind = "creator"
+target = "CSSFontFeatureValuesMap"
+value = "__a.CSSFontFeatureValuesMap"
+reason = "bootstrap"
+[[deny]]
+kind = "creator"
+target = "CSSPropertyRule"
+value = "__a.CSSPropertyRule"
+reason = "bootstrap"
+[[deny]]
+kind = "creator"
+target = "CSSFontFaceRule"
+value = "__a.CSSFontFaceRule"
+reason = "bootstrap"
+[[deny]]
+kind = "creator"
+target = "CSSFontFaceDescriptors"
+value = "__a.CSSFontFaceDescriptors"
+reason = "bootstrap"
+[[deny]]
+kind = "creator"
+target = "CSSSupportsRule"
+value = "__a.CSSSupportsRule"
+reason = "bootstrap"
+[[deny]]
+kind = "creator"
+target = "CSSLayerBlockRule"
+value = "__a.CSSLayerBlockRule"
+reason = "bootstrap"
+[[deny]]
+kind = "creator"
+target = "CSSStyleRule"
+value = "__a.CSSStyleRule"
+reason = "bootstrap"
+[[deny]]
+kind = "creator"
+target = "ReadableStreamDefaultController"
+value = "__a.ReadableStreamDefaultController"
+reason = "bootstrap"
+[[deny]]
+kind = "creator"
+target = "ReadableByteStreamController"
+value = "__a.ReadableByteStreamController"
+reason = "bootstrap"
+[[deny]]
+kind = "creator"
+target = "WritableStreamDefaultController"
+value = "__a.WritableStreamDefaultController"
+reason = "bootstrap"
+[[deny]]
+kind = "creator"
+target = "TransformStreamDefaultController"
+value = "__a.TransformStreamDefaultController"
+reason = "bootstrap"
+[[deny]]
+kind = "creator"
+target = "ANGLEInstancedArrays"
+value = "__a.ANGLEInstancedArrays"
+reason = "bootstrap"
+[[deny]]
+kind = "creator"
+target = "OESVertexArrayObject"
+value = "__a.OESVertexArrayObject"
+reason = "bootstrap"
+[[deny]]
+kind = "creator"
+target = "MutationRecord"
+value = "__a.MutationRecord"
+reason = "bootstrap"
+[[deny]]
+kind = "creator"
+target = "IDBKeyRange"
+value = "__a.IDBKeyRange"
+reason = "bootstrap"
+[[deny]]
+kind = "creator"
+target = "PerformanceNavigationTiming"
+value = "__a.PerformanceNavigationTiming"
+reason = "bootstrap"
+[[deny]]
+kind = "creator"
+target = "PermissionStatus"
+value = "__a.PermissionStatus"
+reason = "bootstrap"
+
+# `rule` (target a grammar symbol) adds `value` as one of its rules. SubtleCrypto takes untyped algorithm objects, which random values never match.
+[[deny]]
+kind = "rule"
+target = "idl_crypto_alg"
+value = '{name: "AES-GCM", iv: new Uint8Array(12), length: 256}'
+reason = "a valid algorithm"
+[[deny]]
+kind = "rule"
+target = "idl_crypto_alg"
+value = '{name: "AES-CBC", iv: new Uint8Array(16), length: 128}'
+reason = "a valid algorithm"
+[[deny]]
+kind = "rule"
+target = "idl_crypto_alg"
+value = '{name: "AES-CTR", counter: new Uint8Array(16), length: 64}'
+reason = "a valid algorithm"
+[[deny]]
+kind = "rule"
+target = "idl_crypto_alg"
+value = '{name: "AES-KW", length: 128}'
+reason = "a valid algorithm"
+[[deny]]
+kind = "rule"
+target = "idl_crypto_alg"
+value = '{name: "HMAC", hash: "SHA-256"}'
+reason = "a valid algorithm"
+[[deny]]
+kind = "rule"
+target = "idl_crypto_alg"
+value = '{name: "HKDF", hash: "SHA-256", salt: new Uint8Array(8), info: new Uint8Array(8)}'
+reason = "a valid algorithm"
+[[deny]]
+kind = "rule"
+target = "idl_crypto_alg"
+value = '{name: "PBKDF2", hash: "SHA-1", salt: new Uint8Array(8), iterations: 10}'
+reason = "a valid algorithm"
+[[deny]]
+kind = "rule"
+target = "idl_crypto_alg"
+value = '{name: "X25519"}'
+reason = "a valid algorithm"
+[[deny]]
+kind = "rule"
+target = "idl_crypto_alg"
+value = '{name: "Ed25519"}'
+reason = "a valid algorithm"
+[[deny]]
+kind = "rule"
+target = "idl_crypto_alg"
+value = '{name: "ECDSA", namedCurve: "P-256", hash: "SHA-256"}'
+reason = "a valid algorithm"
+[[deny]]
+kind = "rule"
+target = "idl_crypto_alg"
+value = '{name: "ECDH", namedCurve: "P-256"}'
+reason = "a valid algorithm"
+[[deny]]
+kind = "rule"
+target = "idl_crypto_alg"
+value = '{name: "RSA-OAEP"}'
+reason = "a valid algorithm"
+[[deny]]
+kind = "rule"
+target = "idl_crypto_alg"
+value = '"SHA-1"'
+reason = "a valid algorithm"
+[[deny]]
+kind = "rule"
+target = "idl_crypto_alg"
+value = '"SHA-256"'
+reason = "a valid algorithm"
+[[deny]]
+kind = "rule"
+target = "idl_crypto_alg"
+value = '"SHA-512"'
+reason = "a valid algorithm"
+[[deny]]
+kind = "rule"
+target = "idl_crypto_usages"
+value = '["encrypt", "decrypt"]'
+reason = "valid key usages"
+[[deny]]
+kind = "rule"
+target = "idl_crypto_usages"
+value = '["sign", "verify"]'
+reason = "valid key usages"
+[[deny]]
+kind = "rule"
+target = "idl_crypto_usages"
+value = '["deriveKey", "deriveBits"]'
+reason = "valid key usages"
+[[deny]]
+kind = "rule"
+target = "idl_crypto_usages"
+value = '["wrapKey", "unwrapKey"]'
+reason = "valid key usages"
+[[deny]]
+kind = "rule"
+target = "idl_crypto_usages"
+value = '[]'
+reason = "valid key usages"
+[[deny]]
+kind = "value"
+target = "SubtleCrypto.encrypt.algorithm"
+value = "<idl_crypto_alg>"
+reason = "a valid alg"
+[[deny]]
+kind = "value"
+target = "SubtleCrypto.decrypt.algorithm"
+value = "<idl_crypto_alg>"
+reason = "a valid alg"
+[[deny]]
+kind = "value"
+target = "SubtleCrypto.sign.algorithm"
+value = "<idl_crypto_alg>"
+reason = "a valid alg"
+[[deny]]
+kind = "value"
+target = "SubtleCrypto.verify.algorithm"
+value = "<idl_crypto_alg>"
+reason = "a valid alg"
+[[deny]]
+kind = "value"
+target = "SubtleCrypto.digest.algorithm"
+value = "<idl_crypto_alg>"
+reason = "a valid alg"
+[[deny]]
+kind = "value"
+target = "SubtleCrypto.generateKey.algorithm"
+value = "<idl_crypto_alg>"
+reason = "a valid alg"
+[[deny]]
+kind = "value"
+target = "SubtleCrypto.generateKey.keyUsages"
+value = "<idl_crypto_usages>"
+reason = "a valid usages"
+[[deny]]
+kind = "value"
+target = "SubtleCrypto.deriveKey.algorithm"
+value = "<idl_crypto_alg>"
+reason = "a valid alg"
+[[deny]]
+kind = "value"
+target = "SubtleCrypto.deriveKey.derivedKeyType"
+value = "<idl_crypto_alg>"
+reason = "a valid alg"
+[[deny]]
+kind = "value"
+target = "SubtleCrypto.deriveKey.keyUsages"
+value = "<idl_crypto_usages>"
+reason = "a valid usages"
+[[deny]]
+kind = "value"
+target = "SubtleCrypto.deriveBits.algorithm"
+value = "<idl_crypto_alg>"
+reason = "a valid alg"
+[[deny]]
+kind = "value"
+target = "SubtleCrypto.importKey.algorithm"
+value = "<idl_crypto_alg>"
+reason = "a valid alg"
+[[deny]]
+kind = "value"
+target = "SubtleCrypto.importKey.keyUsages"
+value = "<idl_crypto_usages>"
+reason = "a valid usages"
+[[deny]]
+kind = "value"
+target = "SubtleCrypto.wrapKey.wrapAlgorithm"
+value = "<idl_crypto_alg>"
+reason = "a valid alg"
+[[deny]]
+kind = "value"
+target = "SubtleCrypto.unwrapKey.unwrapAlgorithm"
+value = "<idl_crypto_alg>"
+reason = "a valid alg"
+[[deny]]
+kind = "value"
+target = "SubtleCrypto.unwrapKey.unwrappedKeyAlgorithm"
+value = "<idl_crypto_alg>"
+reason = "a valid alg"
+[[deny]]
+kind = "value"
+target = "SubtleCrypto.unwrapKey.keyUsages"
+value = "<idl_crypto_usages>"
+reason = "a valid usages"
+
+# WebGPU sizes: random values are out of range or exhaust memory, and WGSL needs to parse to get anywhere.
+[[deny]]
+kind = "rule"
+target = "idl_wgsl"
+value = '"@compute @workgroup_size(1) fn c() { }"'
+reason = "WGSL"
+[[deny]]
+kind = "rule"
+target = "idl_wgsl"
+value = '"@vertex fn v() -> @builtin(position) vec4f { return vec4f(); }"'
+reason = "WGSL"
+[[deny]]
+kind = "rule"
+target = "idl_wgsl"
+value = '"@group(0) @binding(0) var<lt>storage, read_write<gt> a: array<lt>u32<gt>; @compute @workgroup_size(<int min=1 max=8>) fn c() { a[0] += <int min=0 max=9>; }"'
+reason = "WGSL"
+[[deny]]
+kind = "rule"
+target = "idl_wgsl"
+value = '"fn broken( {"'
+reason = "WGSL"
+[[deny]]
+kind = "value"
+target = "GPUShaderModuleDescriptor.code"
+value = "<idl_wgsl>"
+reason = "WGSL that parses"
+[[deny]]
+kind = "value"
+target = "GPUBufferDescriptor.size"
+value = "<int min=0 max=65536>"
+reason = "huge buffers exhaust memory"
+[[deny]]
+kind = "value"
+target = "GPUTextureDescriptor.size"
+value = "[<int min=1 max=256>, <int min=1 max=256>]"
+reason = "huge textures exhaust memory"
+[[deny]]
+kind = "value"
+target = "GPUQuerySetDescriptor.count"
+value = "<int min=1 max=64>"
+reason = "huge query sets exhaust memory"
+
+# An invalid entry never creates the layout id, and using the layout then panics the WebGPU thread ("Cannot get non-existent resource").
+[[deny]]
+kind = "rule"
+target = "idl_bgl_entries"
+value = '[{binding: <int min=0 max=8>, visibility: <int min=0 max=7>, buffer: {}}]'
+reason = "a valid entry"
+[[deny]]
+kind = "rule"
+target = "idl_bgl_entries"
+value = '[{binding: <int min=0 max=8>, visibility: <int min=0 max=7>, sampler: {}}]'
+reason = "a valid entry"
+[[deny]]
+kind = "rule"
+target = "idl_bgl_entries"
+value = '[{binding: <int min=0 max=8>, visibility: <int min=0 max=7>, texture: {}}]'
+reason = "a valid entry"
+[[deny]]
+kind = "rule"
+target = "idl_bgl_entries"
+value = '[{binding: <int min=0 max=8>, visibility: 4, storageTexture: {format: "rgba8unorm"}}]'
+reason = "a valid entry"
+[[deny]]
+kind = "rule"
+target = "idl_bgl_entries"
+value = '[]'
+reason = "a valid entry"
+[[deny]]
+kind = "value"
+target = "GPUBindGroupLayoutDescriptor.entries"
+value = "<idl_bgl_entries>"
+reason = "see above"
+
+# A media element's fetch of an empty blob panics in ContentRange::bytes (checked builds only).
+[[deny]]
+kind = "rule"
+target = "idl_src_object"
+value = "<MediaStream>"
+reason = "see above"
+[[deny]]
+kind = "rule"
+target = "idl_src_object"
+value = 'new Blob(["x"])'
+reason = "see above"
+[[deny]]
+kind = "rule"
+target = "idl_src_object"
+value = "null"
+reason = "see above"
+[[deny]]
+kind = "value"
+target = "HTMLMediaElement.srcObject.srcObject"
+value = "<idl_src_object>"
+reason = "see above"
+[[deny]]
+kind = "creator"
+target = "HTMLImageElement"
+value = "__a.HTMLImageElement"
+reason = "bootstrap: with loaded content"
+[[deny]]
+kind = "creator"
+target = "HTMLVideoElement"
+value = "__a.HTMLVideoElement"
+reason = "bootstrap: with loaded content"
+[[deny]]
+kind = "creator"
+target = "HTMLAudioElement"
+value = "__a.HTMLAudioElement"
+reason = "bootstrap: with loaded content"
+[[deny]]
+kind = "value"
+target = "GPUTextureViewDescriptor.arrayLayerCount"
+value = "<int min=1 max=8>"
+reason = "0 never creates the view's id, and using or collecting the view then panics the WebGPU thread"
+[[deny]]
+kind = "value"
+target = "GPUTextureViewDescriptor.mipLevelCount"
+value = "<int min=1 max=8>"
+reason = "0 never creates the view's id, and using or collecting the view then panics the WebGPU thread"
