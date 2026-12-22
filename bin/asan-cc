@@ -4,4 +4,9 @@
 case "$CARGO_CFG_SANITIZE" in
     *address*) exec "${FUZZ_CC:-clang}" -fsanitize=address -fno-omit-frame-pointer "$@" ;;
 esac
+# Newer mach passes -fsanitize=address in CFLAGS_<triple>, which cc-rs also applies to host crates on native builds.
+for arg; do
+    shift
+    [ "$arg" = -fsanitize=address ] || set -- "$@" "$arg"
+done
 exec "${FUZZ_CC:-clang}" "$@"
