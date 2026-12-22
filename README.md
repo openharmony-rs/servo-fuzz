@@ -34,6 +34,7 @@ cp builds.example.toml builds.toml                          # then set the paths
 .venv/bin/python -m servo_fuzz idl-model                    # write the WebIDL model to data/idl/
 .venv/bin/python -m servo_fuzz probe                        # which interfaces/[Pref] members each build exposes
 .venv/bin/python -m servo_fuzz validity --count 300         # measure the webidl generator's call validity
+.venv/bin/python -m servo_fuzz verify-repros --build up-release repros/2026-10-24   # check one run's reproducers
 ```
 
 ## How it works
@@ -48,6 +49,22 @@ cp builds.example.toml builds.toml                          # then set the paths
   - `servo` means the same signature on SpiderMonkey. `qjs-engine`, `qjs-shim` and `qjs-exposed` mean only QuickJS crashes, with QuickJS C code, the shim or Servo code on top of the stack. `flaky` means the crash didn't reproduce alone.
 - **`known.toml`:** crashes with a known issue are counted but not triaged.
 - **`data/findings.md`:** the index, regenerated every minute while fuzzing.
+
+## Reproducers
+
+`repros/<date>/` holds one minimal reproducer per bug found in the campaign of that date, for checking and reporting upstream. Fixed ones move to `repros/archive/<date>/`.
+
+```sh
+python3 -m servo_fuzz verify-repros --binary path/to/servoshell              # every dated folder, release build
+python3 -m servo_fuzz verify-repros --checked --binary path/to/servoshell    # a checked-release or debug build
+python3 -m servo_fuzz verify-repros --binary path/to/servoshell repros/2026-10-24
+```
+
+- `verify-repros` runs each file once with `servoshell --headless --exit` and the file's own prefs, and reports whether it still crashes as its header says. Files with `origin: http` are served from `http://127.0.0.1`. It skips `repros/archive/` unless that is named, and exits 1 if any file doesn't match.
+- `--binary` needs only Python 3.11 and no `builds.toml`. `--build` takes a build from `builds.toml` instead.
+- Runs without ASan are killed at a memory limit and count as `oom`.
+- A reproducer that no longer crashes is reported as possibly fixed: move it to the archive.
+- The header format is described in `servo_fuzz/repros.py`.
 
 ## License
 

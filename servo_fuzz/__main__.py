@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 from . import builds as builds_module
-from . import generators, idl, probe
+from . import generators, idl, probe, repros
 from .fuzz import Fuzzer, Stats
 from .runner import run
 from .store import DATA, Known, Store
@@ -62,8 +62,21 @@ def main() -> int:
     val.add_argument("--count", type=int, default=200, help="testcases to run")
     val.add_argument("--workers", type=int, default=8)
     sub.add_parser("selftest", help="check that each oracle is detected on every build")
+    ver = sub.add_parser("verify-repros", help="run each reproducer in repros/ once and check that it crashes as its header says")
+    ver.add_argument("--build", help="build from builds.toml (default: the target)")
+    ver.add_argument("--binary", help="a servoshell to run instead, built without ASan; needs no builds.toml")
+    ver.add_argument("--checked", action="store_true", help="the build has debug assertions and overflow checks (checked-release, debug)")
+    ver.add_argument("paths", nargs="*", type=Path, help="files or folders (default: repros/ without repros/archive/)")
 
     args = parser.parse_args()
+    if args.command == "verify-repros":
+        if args.binary:
+            build = builds_module.Build(name="binary", engine="unknown", binary=args.binary, asan=False)
+        else:
+            build = builds_module.load()[args.build or args.target]
+        misses = repros.verify(build, repros.collect(args.paths), args.checked, args.timeout, DATA / "work" / "verify-repros")
+        return 1 if misses else 0
+
     builds = builds_module.load()
     target = builds[args.target]
     reference = builds.get(args.reference)
