@@ -66,3 +66,13 @@ issue = "https://github.com/servo/servo/issues/44574"
 kind = "panic"
 pattern = 'components/script/dom/window/window\.rs\|assertion failed: self\.webview_id\(\)\.to_string\(\) == webview_id'
 issue = "https://github.com/servo/servo/issues/49183"
+
+[[known]]
+kind = "asan"
+pattern = 'SEGV\|getenv'
+issue = "surfman sets environment variables while Mesa reads them (docs: campaign 1, section 4)"
+
+[[known]]
+kind = "asan"
+pattern = 'SEGV\|.*shader_source'
+issue = "surfman setenv/getenv race, reached through Mesa's shader compiler (campaign 1)"

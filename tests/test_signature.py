@@ -47,6 +47,28 @@ class ClassifyTest(unittest.TestCase):
         report = "==807879==AddressSanitizer: hard rss limit exhausted (3072Mb vs 3076Mb)"
         self.assertEqual(classify("Caught signal 6", [report], -6, False).kind, "oom")
 
+    def test_mozalloc_abort(self):
+        output = "memory allocation of 1997982472500 bytes failed\nCaught signal 6 in thread \"GlobalPool#1\""
+        report = """==1==ERROR: AddressSanitizer: SEGV on unknown address 0x000000000000 (pc 0x55eb bp 0x7be9 sp 0x7be9 T15)
+    #0 0x55ebc2d2a900 in MOZ_CrashSequence(void*, long) /t/mozjs_sys-a/out/build/dist/include/mozilla/Assertions.h:274:3
+    #1 0x55ebc2d2a900 in MOZ_Crash(char const*, int, char const*) /t/mozjs_sys-a/out/build/dist/include/mozilla/Assertions.h:415:3
+    #2 0x55ebc2d2a900 in mozalloc_abort /t/mozjs_sys-a/out/build/memory/mozalloc/mozalloc_abort.cpp:33:3
+    #3 0x55ebc2d2a951 in abort /t/mozjs_sys-a/out/build/memory/mozalloc/mozalloc_abort.cpp:83:3
+"""
+        c = classify(output, [report], 1, False)
+        self.assertEqual(c.kind, "oom")
+        self.assertEqual(c.signature, classify(output, [], -6, False).signature)
+
+    def test_moz_crash_after_panic(self):
+        output = "attempt to add with overflow (thread main, at /c/euclid-0.22.11/src/box2d.rs:139)"
+        report = """==1==ERROR: AddressSanitizer: SEGV on unknown address 0x000000000000 (pc 0x55de bp 0x7fff sp 0x7fff T0)
+    #0 0x55de56d6c31b in MOZ_CrashSequence(void*, long) /t/mozjs_sys-a/out/build/dist/include/mozilla/Assertions.h:274:3
+    #1 0x55de56d6c31b in mozilla::detail::MutexImpl::~MutexImpl() /c/mozjs_sys-153.3.0-3/mozjs/mozglue/misc/Mutex_posix.cpp:118:5
+    #3 0x7f8030973bbd in exit (/lib/x86_64-linux-gnu/libc.so.6+0x47bbd)
+"""
+        self.assertEqual(classify(output, [report], 1, False).kind, "panic")
+        self.assertEqual(classify("", [report], 1, False).kind, "asan")
+
     def test_verifier(self):
         output = "QuickJS tracing verifier: 0x7f00deadbeef (Document) marked 2 times in one GC, Rust holds 1 counted references"
         c = classify(output, [], -6, False)
@@ -92,6 +114,26 @@ class ClassifyTest(unittest.TestCase):
         output = "Caught signal 11\n   0: servoshell::backtrace::print\n   1: servoshell::crash_handler::handler\n   2: __restore_rt\n   3: webrender::renderer::Renderer::render\n   4: servo::Servo::spin_event_loop"
         c = classify(output, [], -11, False)
         self.assertEqual((c.kind, c.signature), ("signal", "11|webrender::renderer::Renderer::render|servo::Servo::spin_event_loop"))
+
+    def test_rss_limit_through_mozalloc_is_oom(self):
+        report = "==1==AddressSanitizer: hard rss limit exhausted (4096Mb vs 4231Mb)\n    #0 0x1 in mozalloc_abort x.cpp:1:1\n"
+        self.assertEqual(classify("", [report], None, True).kind, "oom")
+
+    def test_panic_site(self):
+        servo = "boom (thread Script#1, at /w/fuzz/components/script/dom/a.rs:7)"
+        self.assertEqual(classify(servo, [], 1, False).location, "components/script/dom/a.rs:7")
+        dependency = (
+            "boom (thread Script#1, at /home/u/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/euclid-0.22.14/src/point.rs:471)\n"
+            "   0: panic\n"
+            "             at /rustc/abc/library/core/src/panicking.rs:150:5\n"
+            "   1: moveTo\n"
+            "             at /w/fuzz/components/script/dom/window/window.rs:2203:64\n"
+            "   2: other\n"
+            "             at /w/fuzz/components/script/dom/b.rs:1:1\n"
+        )
+        c = classify(dependency, [], 1, False)
+        self.assertEqual(c.signature, "euclid/src/point.rs|boom")
+        self.assertEqual(c.location, "euclid/src/point.rs:471 < components/script/dom/window/window.rs:2203")
 
     def test_plain_outcomes(self):
         self.assertEqual(classify("", [], 0, False).kind, "ok")

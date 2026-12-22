@@ -18,6 +18,7 @@ CRASH_KINDS = [
 
 PANIC_RE = re.compile(r"^(?P<msg>.*) \(thread (?P<thread>[^,]+), at (?P<file>.+?):(?P<line>\d+)\)$")
 FRAME_RE = re.compile(r"^\s*\d+: (?P<func>.+)$")
+FRAME_AT_RE = re.compile(r"^\s+at (?P<file>\S+?):(?P<line>\d+):\d+$")
 ASAN_ERROR_RE = re.compile(r"ERROR: AddressSanitizer: (?P<type>[\w-]+)")
 # The location is a file (with line tables), a codegen unit (symbol table only) or a module offset.
 ASAN_FRAME_RE = re.compile(
@@ -34,6 +35,11 @@ OOM_RE = re.compile(
     re.I,
 )
 UNIMPLEMENTED_RE = re.compile(r"`(?P<name>\w+)` is not implemented")
+# SpiderMonkey builds from source route abort() through mozalloc, whose MOZ_Crash is reported as a SEGV; the output says why
+# it aborted.
+MOZALLOC_ABORT_RE = re.compile(r"^\s*#\d+ 0x[0-9a-f]+ in mozalloc_abort\b", re.M)
+# A deliberate MOZ_Crash after a Rust panic follows from the panic, e.g. a SpiderMonkey mutex destroyed while locked at exit.
+MOZ_CRASH_RE = re.compile(r"^\s*#0 0x[0-9a-f]+ in MOZ_CrashSequence\b", re.M)
 
 # Frames that say nothing about where a bug is.
 UNINTERESTING_FRAME_RE = re.compile(
@@ -54,6 +60,9 @@ class Classification:
     summary: str = ""
     frames: list[str] = field(default_factory=list)
     files: list[str] = field(default_factory=list)
+    # A panic's file:line, plus its caller in Servo if it panicked in a dependency. The signature leaves these out to stay
+    # stable across builds, so this tells apart different panics that share a file and message.
+    location: str = ""
 
 
 def _normalize(text: str) -> str:
@@ -115,10 +124,27 @@ def _backtrace_after(lines: list[str], start: int) -> list[str]:
     return frames
 
 
+def _panic_site(path: str, line: str, lines: list[str], start: int) -> str:
+    site = f"{path}:{line}"
+    if path.startswith("components/"):
+        return site
+    for text in lines[start + 1:]:
+        if match := FRAME_AT_RE.match(text):
+            caller = _short_path(match["file"])
+            if caller.startswith("components/"):
+                return f"{site} < {caller}:{match['line']}"
+        elif text and not text[0].isspace():
+            break
+    return site
+
+
 def classify(output: str, asan_reports: list[str], returncode: int | None, timed_out: bool) -> Classification:
+    panicked = any(PANIC_RE.match(line) for line in output.splitlines())
     for report in asan_reports:
         if OOM_RE.search(report):
             return Classification("oom", "asan", OOM_RE.search(report).group(0))
+        if MOZALLOC_ABORT_RE.search(report) or (panicked and MOZ_CRASH_RE.search(report)):
+            continue
         found = _asan(report)
         if found:
             return found
@@ -156,6 +182,7 @@ def classify(output: str, asan_reports: list[str], returncode: int | None, timed
             f"{message} ({path}:{match['line']}, {match['thread']})",
             frames,
             [path],
+            _panic_site(path, match["line"], lines, index),
         )
 
     for index, line in enumerate(lines):

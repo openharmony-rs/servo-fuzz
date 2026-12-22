@@ -100,6 +100,7 @@ class Store:
                 if len(list(extra.glob("*"))) < MAX_EXTRA_TESTCASES:
                     extra.mkdir(exist_ok=True)
                     shutil.copy(testcase, extra / testcase.name)
+                self._record_site(finding, c.location, testcase, directory)
                 self.save(finding)
                 return finding, False
             directory.mkdir(parents=True)
@@ -120,8 +121,20 @@ class Store:
                 "first_seen": now(),
                 "last_seen": now(),
             }
+            self._record_site(finding, c.location, testcase, directory)
             self.save(finding)
             return finding, True
+
+    def _record_site(self, finding: dict, location: str, testcase: Path, directory: Path) -> None:
+        """Counts a hit per panic site and keeps one testcase for each site."""
+        if not location:
+            return
+        sites = finding.setdefault("sites", {})
+        if location not in sites:
+            saved = directory / "sites"
+            saved.mkdir(exist_ok=True)
+            shutil.copy(testcase, saved / (re.sub(r"[^\w.-]+", "_", location) + testcase.suffix))
+        sites[location] = sites.get(location, 0) + 1
 
     def all(self) -> list[dict]:
         return [json.loads(p.read_text()) for p in sorted(self.root.glob("*/finding.json"))]
